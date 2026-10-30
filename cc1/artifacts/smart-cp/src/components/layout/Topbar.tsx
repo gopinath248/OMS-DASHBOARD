@@ -66,14 +66,14 @@ const ADMIN_EMPLOYEE_ROLES: NavigationRole[] = ["admin", "employee", "hr", "mana
 
 const PAGE_SEARCH_TARGETS: SearchTarget[] = [
   { label: "Admin Dashboard", path: "/admin/dashboard", type: "Page", description: "Admin overview", keywords: ["dashboard", "admin", "overview", "home"], roles: ADMIN_ROLES },
-  { label: "Employee Dashboard", path: "/employee/dashboard", type: "Page", description: "Employee overview", keywords: ["dashboard", "employee", "staff home"], roles: ["employee"] },
+  { label: "Resource Dashboard", path: "/employee/dashboard", type: "Page", description: "Resource overview", keywords: ["dashboard", "employee", "employee dashboard", "staff home", "resource"], roles: ["employee"] },
   { label: "HR Dashboard", path: "/hr/dashboard", type: "Page", description: "HR overview", keywords: ["dashboard", "hr", "people"], roles: ["hr"] },
   { label: "manager Dashboard", path: "/manager/dashboard", type: "Page", description: "manager overview", keywords: ["dashboard", "manager", "team"], roles: ["manager"] },
   { label: "Intern Dashboard", path: "/intern/dashboard", type: "Page", description: "Intern overview", keywords: ["dashboard", "intern", "student home"], roles: ["intern"] },
   { label: "Resource Management", path: "/students", type: "Page", description: "Intern records", keywords: ["resource", "intern", "student", "resources", "onboarding"], roles: ADMIN_EMPLOYEE_ROLES },
-  { label: "Employee Management", path: "/staff", type: "Page", description: "Employee records", keywords: ["employee", "staff", "designation"], roles: ADMIN_ROLES },
+  { label: "Resource Management", path: "/staff", type: "Page", description: "Resource records", keywords: ["employee", "employees", "resource", "resources", "staff", "designation"], roles: ADMIN_ROLES },
   { label: "Performance Management", path: "/performance", type: "Page", description: "Performance scorecards", keywords: ["performance", "attendance", "score", "rating"], roles: ADMIN_ROLES },
-  { label: "Reports & Analytics", path: "/reports", type: "Page", description: "Reports and exports", keywords: ["reports", "analytics", "csv", "pdf"], roles: ADMIN_ROLES },
+  { label: "Reports & Analysis", path: "/reports", type: "Page", description: "Reports and exports", keywords: ["reports", "analysis", "csv", "pdf"], roles: ADMIN_ROLES },
   { label: "Leave Management", path: "/leave", type: "Page", description: "Leave requests", keywords: ["leave", "holiday", "absence", "approval"], roles: ADMIN_EMPLOYEE_ROLES },
   { label: "Apply Leave", path: "/apply-leave", type: "Page", description: "Intern leave request", keywords: ["apply leave", "request leave", "absence"], roles: ["intern"] },
   { label: "Salary Management", path: "/salary", type: "Page", description: "Payroll and payslips", keywords: ["salary", "payslip", "payroll", "inr", "rupee"], roles: ADMIN_ROLES },
@@ -136,7 +136,7 @@ function getSearchTargets(role: NavigationRole): SearchTarget[] {
   const staffTargets: SearchTarget[] = staff.map(employee => ({
     label: employee.name,
     path: `/staff/${employee.id}`,
-    type: "Employee",
+    type: "Resource",
     description: `${employee.id} • ${employee.designation}`,
     keywords: [
       employee.id,

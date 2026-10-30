@@ -1,22 +1,28 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
+import { useParams } from "wouter";
 import {
   Search, Filter, GripVertical, Bug, RefreshCw, Ticket, ClipboardList,
   Zap, CheckCircle2, Clock, AlertTriangle, BarChart3, Users, Flame,
   MessageSquare, Paperclip, FileText, Upload, Download, Trash2, Eye,
   ChevronDown, Plus, Activity, FolderOpen, List, LayoutDashboard,
-  TrendingUp, CalendarDays, ChevronUp, ChevronsUpDown,
+  TrendingUp, CalendarDays, ChevronUp, ChevronsUpDown, Pencil, FolderKanban,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Progress } from "@/components/ui/progress";
 import { motion, AnimatePresence } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { getAuthSession } from "@/lib/auth";
-import { apiJson } from "@/lib/api";
+import { apiJson, APP_DATA_UPDATED_EVENT } from "@/lib/api";
+import { ticketPointsForPriority } from "@/lib/taskPoints";
+import { useToast } from "@/hooks/use-toast";
+import { staff } from "@/data/mockData";
+import { createBoardMoveAudit } from "@/lib/boardAudit";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import {
@@ -28,10 +34,13 @@ import {
 type Tab = "summary" | "backlog" | "board" | "timeline" | "reports" | "documents";
 type Priority = "Critical" | "High" | "Medium" | "Low";
 type StoryStatus = "To Do" | "In Progress" | "Testing" | "Review" | "Done Story" | "Blocked Story";
-type TicketType = "CC26BUG" | "CC26CR" | "CC26SR" | "CC26IPM" | "CC26EPIC";
+type TicketType = "TASK" | "TICKET" | "REQUEST" | "BUG" | "CC26BUG" | "CC26CR" | "CC26SR" | "CC26IPM" | "CC26EPIC";
 
 interface Ticket {
-  id: string; type: TicketType; title: string; assignee: string;
+  id: string; itemId: string; sprintId: string | null; workItemType: "TASK" | "TICKET" | "REQUEST" | "BUG";
+  version: string;
+  assignedToUserId: string; description: string; type: TicketType; title: string; assignee: string;
+  startDate: string; severity: string; stepsToReproduce: string; expectedResult: string; actualResult: string;
   priority: Priority; estimatedHours: number; dueDate: string;
   storyPoints: number; comments: number; attachments: number;
   progress: number; labels: string[]; status: StoryStatus;
@@ -41,7 +50,35 @@ interface Sprint {
   endDate: string; status: "Active" | "Planned" | "Completed";
   goal: string; capacity: number; velocity: number; tickets: Ticket[];
 }
+interface ApiTask {
+  id: string | number;
+  itemId: string;
+  version: string;
+  workItemType: Ticket["workItemType"];
+  title: string;
+  description?: string;
+  status: string;
+  priority: string;
+  dueDate?: string;
+  assignedTo?: string;
+  assignedToUserId?: string;
+  sprintId?: string | null;
+  startDate?: string;
+  severity?: string;
+  stepsToReproduce?: string;
+  expectedResult?: string;
+  actualResult?: string;
+}
+interface ApiSprint {
+  id: string | number;
+  name: string;
+  status: string;
+  startDate: string;
+  endDate: string;
+}
 interface Doc { id: string; name: string; type: string; size: string; uploadedBy: string; date: string; category: string; }
+interface ProjectAttachment { id: string; name: string; type: string; size: number; uploadedBy: string; uploadedAt: string; }
+interface ProjectComment { id: string; body: string; authorUserId: string; authorName: string; createdAt: string; }
 interface EmployeeOption {
   id: string;
   userId?: string;
@@ -57,10 +94,15 @@ interface PendingSprintAssignment {
   fromStatus: StoryStatus;
   toStatus: StoryStatus;
   employeeId: string;
+  reason: string;
 }
 
 // ─── CONFIG ──────────────────────────────────────────────────────────────────
 const TICKET_CONFIG: Record<TicketType, { label: string; icon: React.ElementType; color: string; bg: string; border: string }> = {
+  TASK:     { label: "Task",            icon: ClipboardList, color: "text-blue-700",   bg: "bg-blue-100",   border: "border-blue-300" },
+  TICKET:   { label: "Ticket",          icon: Ticket,        color: "text-blue-700",   bg: "bg-blue-100",   border: "border-blue-300" },
+  REQUEST:  { label: "Request",         icon: ClipboardList, color: "text-purple-700",bg: "bg-purple-100",border: "border-purple-300" },
+  BUG:      { label: "Bug",             icon: Bug,           color: "text-red-700",    bg: "bg-red-100",    border: "border-red-300" },
   CC26BUG:  { label: "Bug",             icon: Bug,           color: "text-red-700",    bg: "bg-red-100",    border: "border-red-300" },
   CC26CR:   { label: "Change Request",  icon: RefreshCw,     color: "text-orange-700", bg: "bg-orange-100", border: "border-orange-300" },
   CC26SR:   { label: "Service Request", icon: Ticket,        color: "text-purple-700", bg: "bg-purple-100", border: "border-purple-300" },
@@ -89,70 +131,138 @@ const STATUS_BADGE: Record<Sprint["status"], string> = {
 const PIE_COLORS = ["#94a3b8","#3b82f6","#f59e0b","#8b5cf6","#22c55e","#ef4444"];
 const CHART_COLORS = ["#3b82f6","#22c55e","#f59e0b","#ef4444","#8b5cf6"];
 
-// ─── DATA ────────────────────────────────────────────────────────────────────
-const SPRINTS: Sprint[] = [
-  {
-    id: "S01", name: "Task Management Sprint", duration: "Jun 16 – Jun 30",
-    startDate: "2026-06-16", endDate: "2026-06-30", status: "Active",
-    goal: "Deliver core task management module with authentication, dashboards, and CI/CD pipeline.",
-    capacity: 85, velocity: 42,
-    tickets: [
-      { id:"CC26EPIC-001", type:"CC26EPIC", title:"Core Platform Architecture",       assignee:"Alice Johnson",  priority:"Critical", estimatedHours:20, dueDate:"2026-06-30", storyPoints:13, comments:5, attachments:3, progress:60,  labels:["Architecture","Backend"], status:"In Progress" },
-      { id:"CC26BUG-001",  type:"CC26BUG",  title:"Fix Authentication Token Expiry",  assignee:"Bob Smith",      priority:"Critical", estimatedHours:6,  dueDate:"2026-06-22", storyPoints:3,  comments:6, attachments:1, progress:100, labels:["Bug","Security"],        status:"Done Story" },
-      { id:"CC26BUG-002",  type:"CC26BUG",  title:"Payment Module Crash on Submit",   assignee:"Diana Prince",   priority:"High",     estimatedHours:4,  dueDate:"2026-06-25", storyPoints:2,  comments:3, attachments:0, progress:0,   labels:["Bug","Payments"],        status:"To Do" },
-      { id:"CC26CR-001",   type:"CC26CR",   title:"UI/UX Review & Redesign",          assignee:"Grace Kim",      priority:"Low",      estimatedHours:16, dueDate:"2026-06-21", storyPoints:8,  comments:7, attachments:5, progress:95,  labels:["Design","UX"],           status:"Review" },
-      { id:"CC26CR-002",   type:"CC26CR",   title:"Database Schema Migration v2",     assignee:"Bob Smith",      priority:"High",     estimatedHours:6,  dueDate:"2026-06-20", storyPoints:3,  comments:2, attachments:1, progress:100, labels:["DB","Migration"],        status:"Done Story" },
-      { id:"CC26SR-001",   type:"CC26SR",   title:"Set Up CI/CD Pipeline",            assignee:"Henry Wilson",   priority:"High",     estimatedHours:12, dueDate:"2026-06-24", storyPoints:5,  comments:2, attachments:2, progress:60,  labels:["DevOps","CI/CD"],        status:"In Progress" },
-      { id:"CC26SR-002",   type:"CC26SR",   title:"API Rate Limiting Implementation", assignee:"Mia Martinez",   priority:"High",     estimatedHours:8,  dueDate:"2026-06-22", storyPoints:5,  comments:3, attachments:1, progress:80,  labels:["Backend","Security"],    status:"Testing" },
-      { id:"CC26IPM-001",  type:"CC26IPM",  title:"Implement Dashboard Charts",       assignee:"Alice Johnson",  priority:"High",     estimatedHours:10, dueDate:"2026-06-23", storyPoints:5,  comments:3, attachments:3, progress:55,  labels:["Frontend","UI"],         status:"In Progress" },
-      { id:"CC26IPM-002",  type:"CC26IPM",  title:"ML Model Integration",             assignee:"Deepika K",      priority:"Critical", estimatedHours:20, dueDate:"2026-06-20", storyPoints:13, comments:5, attachments:4, progress:95,  labels:["AI/ML","Backend"],       status:"Review" },
-      { id:"CC26IPM-003",  type:"CC26IPM",  title:"Intern Onboarding Documentation",  assignee:"Rachel Wilson",  priority:"Low",      estimatedHours:4,  dueDate:"2026-06-27", storyPoints:2,  comments:1, attachments:0, progress:20,  labels:["Docs","HR"],             status:"To Do" },
-      { id:"CC26IPM-004",  type:"CC26IPM",  title:"Security Penetration Testing",     assignee:"Paul Anderson",  priority:"Critical", estimatedHours:16, dueDate:"2026-06-28", storyPoints:8,  comments:2, attachments:2, progress:45,  labels:["Security","Testing"],    status:"Testing" },
-      { id:"CC26IPM-005",  type:"CC26IPM",  title:"Performance Benchmarking Report",  assignee:"Liam Young",     priority:"Medium",   estimatedHours:6,  dueDate:"2026-06-28", storyPoints:2,  comments:0, attachments:0, progress:0,   labels:["Perf","Report"],         status:"To Do" },
-      { id:"CC26EPIC-002", type:"CC26EPIC", title:"User Management System",           assignee:"Frank Miller",   priority:"Medium",   estimatedHours:8,  dueDate:"2026-06-30", storyPoints:3,  comments:1, attachments:0, progress:0,   labels:["Auth","Backend"],        status:"Blocked Story" },
-    ],
-  },
-  {
-    id: "S02", name: "Feature Sprint", duration: "Jul 1 – Jul 15",
-    startDate: "2026-07-01", endDate: "2026-07-15", status: "Planned",
-    goal: "Implement dark mode, query optimizations, IoT data ingestion, and weekly progress automation.",
-    capacity: 80, velocity: 38,
-    tickets: [
-      { id:"CC26IPM-006", type:"CC26IPM", title:"Dark Mode Support",          assignee:"Quinn Davis",  priority:"Low",    estimatedHours:8,  dueDate:"2026-07-05", storyPoints:3,  comments:1, attachments:1, progress:0, labels:["UI","Frontend"],   status:"To Do" },
-      { id:"CC26IPM-007", type:"CC26IPM", title:"Optimize Database Queries",  assignee:"Sam Taylor",   priority:"High",   estimatedHours:10, dueDate:"2026-07-08", storyPoints:5,  comments:0, attachments:0, progress:0, labels:["DB","Perf"],       status:"To Do" },
-      { id:"CC26SR-003",  type:"CC26SR",  title:"IoT Data Ingestion Service", assignee:"Diana Prince", priority:"High",   estimatedHours:16, dueDate:"2026-07-10", storyPoints:8,  comments:0, attachments:0, progress:0, labels:["IoT","Backend"],   status:"To Do" },
-      { id:"CC26CR-003",  type:"CC26CR",  title:"Weekly Progress Automation", assignee:"Eve Davis",    priority:"Medium", estimatedHours:6,  dueDate:"2026-07-12", storyPoints:3,  comments:0, attachments:0, progress:0, labels:["Automation","HR"], status:"To Do" },
-    ],
-  },
-  {
-    id: "S03", name: "Bug Fix Sprint", duration: "Jul 16 – Jul 31",
-    startDate: "2026-07-16", endDate: "2026-07-31", status: "Planned",
-    goal: "Resolve critical production bugs and improve system stability.",
-    capacity: 75, velocity: 35,
-    tickets: [
-      { id:"CC26BUG-003", type:"CC26BUG", title:"API Timeout on Large Datasets", assignee:"Bob Smith",    priority:"High",   estimatedHours:8,  dueDate:"2026-07-20", storyPoints:5, comments:0, attachments:0, progress:0, labels:["API","Perf"],     status:"To Do" },
-      { id:"CC26BUG-004", type:"CC26BUG", title:"Export PDF Encoding Issue",     assignee:"Mia Martinez", priority:"Medium", estimatedHours:4,  dueDate:"2026-07-22", storyPoints:2, comments:0, attachments:0, progress:0, labels:["Export","Bug"],   status:"To Do" },
-      { id:"CC26SR-004",  type:"CC26SR",  title:"Cache Invalidation Refactor",   assignee:"Henry Wilson", priority:"High",   estimatedHours:12, dueDate:"2026-07-28", storyPoints:5, comments:0, attachments:0, progress:0, labels:["Backend","Cache"],status:"To Do" },
-    ],
-  },
-  {
-    id: "S04", name: "Optimization Sprint", duration: "Aug 1 – Aug 15",
-    startDate: "2026-08-01", endDate: "2026-08-15", status: "Planned",
-    goal: "Performance optimizations, accessibility improvements, and mobile responsiveness.",
-    capacity: 80, velocity: 40,
-    tickets: [
-      { id:"CC26IPM-008", type:"CC26IPM", title:"Accessibility Audit & Fixes", assignee:"Karen Lee",     priority:"Low",      estimatedHours:8,  dueDate:"2026-08-08", storyPoints:2,  comments:0, attachments:0, progress:0, labels:["A11y","QA"],   status:"To Do" },
-      { id:"CC26CR-004",  type:"CC26CR",  title:"Mobile Responsive Overhaul",  assignee:"Grace Kim",     priority:"High",     estimatedHours:16, dueDate:"2026-08-12", storyPoints:8,  comments:0, attachments:0, progress:0, labels:["Mobile","UI"], status:"To Do" },
-      { id:"CC26EPIC-003",type:"CC26EPIC",title:"Multi-tenant Architecture",    assignee:"Alice Johnson", priority:"Critical", estimatedHours:24, dueDate:"2026-08-15", storyPoints:13, comments:0, attachments:0, progress:0, labels:["Architecture"],status:"To Do" },
-    ],
-  },
-  {
-    id: "S00", name: "Foundation Sprint", duration: "May 16 – May 31",
-    startDate: "2026-05-16", endDate: "2026-05-31", status: "Completed",
-    goal: "Establish project foundation, tooling, and initial prototypes.",
-    capacity: 90, velocity: 42, tickets: [],
-  },
-];
+function formatSprintRange(startDate: string, endDate: string) {
+  if (!startDate || !endDate) return "";
+  const start = new Date(`${startDate}T00:00:00`);
+  const end = new Date(`${endDate}T00:00:00`);
+  return `${start.toLocaleDateString("en-GB", { day: "2-digit", month: "short" })} - ${end.toLocaleDateString("en-GB", { day: "2-digit", month: "short" })}`;
+}
+
+function mapTaskStatus(status: string): StoryStatus {
+  switch (status) {
+    case "Done":
+    case "Completed":
+    case "Done Story":
+    case "Resolved":
+    case "Closed":
+    case "Fulfilled":
+    case "Fixed":
+    case "Retested":
+      return "Done Story";
+    case "Blocked":
+    case "Blocked Story":
+    case "Rejected":
+      return "Blocked Story";
+    case "In Progress":
+    case "Testing":
+    case "Review":
+      return status;
+    case "Approved":
+      return "In Progress";
+    default:
+      return "To Do";
+  }
+}
+
+function mapTaskPriority(priority: string): Priority {
+  switch (priority) {
+    case "Critical":
+    case "High":
+    case "Low":
+      return priority;
+    default:
+      return "Medium";
+  }
+}
+
+function taskStatusForSprintColumn(workItemType: Ticket["workItemType"], status: StoryStatus) {
+  if (workItemType === "TASK") {
+    if (status === "Done Story") return "Done";
+    if (status === "Blocked Story") return "Blocked";
+    return status;
+  }
+  if (workItemType === "TICKET") {
+    if (status === "To Do") return "Open";
+    if (status === "In Progress") return "In Progress";
+    if (status === "Done Story") return "Resolved";
+    return null;
+  }
+  if (workItemType === "BUG") {
+    if (status === "To Do") return "New";
+    if (status === "In Progress") return "In Progress";
+    if (status === "Done Story") return "Fixed";
+    return null;
+  }
+  if (status === "To Do") return "Submitted";
+  if (status === "In Progress") return "Approved";
+  if (status === "Done Story") return "Fulfilled";
+  if (status === "Blocked Story") return "Rejected";
+  return null;
+}
+
+function mapSprintStatus(status: string): Sprint["status"] {
+  if (status === "Active" || status === "Completed") return status;
+  return "Planned";
+}
+
+function mapApiTicket(task: ApiTask): Ticket {
+  const status = mapTaskStatus(task.status);
+  const type: TicketType = task.workItemType === "BUG"
+    ? "BUG"
+    : task.workItemType === "REQUEST"
+      ? "REQUEST"
+      : task.workItemType === "TICKET"
+        ? "TICKET"
+        : "TASK";
+  return {
+    id: String(task.id),
+    itemId: task.itemId,
+    version: task.version,
+    sprintId: task.sprintId ? String(task.sprintId) : null,
+    workItemType: task.workItemType,
+    assignedToUserId: task.assignedToUserId ?? "",
+    description: task.description ?? "",
+    startDate: task.startDate ?? "",
+    severity: task.severity ?? "",
+    stepsToReproduce: task.stepsToReproduce ?? "",
+    expectedResult: task.expectedResult ?? "",
+    actualResult: task.actualResult ?? "",
+    type,
+    title: task.title,
+    assignee: task.assignedTo || "Unassigned",
+    priority: mapTaskPriority(task.priority),
+    estimatedHours: 0,
+    dueDate: task.dueDate ?? "",
+    storyPoints: ticketPointsForPriority(task.priority),
+    comments: 0,
+    attachments: 0,
+    progress: status === "Done Story" ? 100 : status === "In Progress" ? 50 : 0,
+    labels: [],
+    status,
+  };
+}
+
+function mapApiSprint(sprint: ApiSprint, tasks: ApiTask[]): Sprint {
+  const tickets = tasks
+    .filter(task => String(task.sprintId ?? "") === String(sprint.id))
+    .map(mapApiTicket);
+  const completedPoints = tickets
+    .filter(ticket => ticket.status === "Done Story")
+    .reduce((total, ticket) => total + ticket.storyPoints, 0);
+
+  return {
+    id: String(sprint.id),
+    name: sprint.name,
+    duration: formatSprintRange(sprint.startDate, sprint.endDate),
+    startDate: sprint.startDate,
+    endDate: sprint.endDate,
+    status: mapSprintStatus(sprint.status),
+    goal: "",
+    capacity: 0,
+    velocity: completedPoints,
+    tickets,
+  };
+}
 
 const MOCK_DOCS: Doc[] = [
   { id:"D01", name:"Sprint Planning Document S01", type:"PDF",  size:"234 KB", uploadedBy:"Alice Johnson", date:"2026-06-16", category:"Planning" },
@@ -171,11 +281,13 @@ const LABEL_COLORS = ["bg-blue-100 text-blue-700","bg-purple-100 text-purple-700
 function labelColor(l: string) { let h = 0; for (let i = 0; i < l.length; i++) h = l.charCodeAt(i) + ((h << 5) - h); return LABEL_COLORS[Math.abs(h) % LABEL_COLORS.length]; }
 
 // ─── TICKET CARD ─────────────────────────────────────────────────────────────
-function TicketCard({ ticket, isDragging, onDragStart, onDragEnd }: {
+function TicketCard({ ticket, isDragging, onDragStart, onDragEnd, onEdit, onRemoveFromSprint }: {
   ticket: Ticket;
   isDragging: boolean;
   onDragStart: (id: string, event: React.DragEvent<HTMLDivElement>) => void;
   onDragEnd: () => void;
+  onEdit?: (ticket: Ticket) => void;
+  onRemoveFromSprint?: (ticket: Ticket) => void;
 }) {
   const p = PRIORITY_CONFIG[ticket.priority];
   const t = TICKET_CONFIG[ticket.type];
@@ -191,16 +303,20 @@ function TicketCard({ ticket, isDragging, onDragStart, onDragEnd }: {
     >
       <div className="flex items-center justify-between mb-2">
         <div className={cn("flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded border", t.bg, t.color, t.border)}>
-          <TypeIcon size={9} />{ticket.id}
+          <TypeIcon size={9} />{ticket.itemId}
         </div>
-        <GripVertical size={11} className="text-muted-foreground/40" />
+        <div className="flex items-center gap-1">
+          {onEdit && <Button size="icon" variant="ghost" className="h-6 w-6" aria-label="Edit task" onClick={event => { event.stopPropagation(); onEdit(ticket); }}><Pencil size={12} /></Button>}
+          {onRemoveFromSprint && <Button size="icon" variant="ghost" className="h-6 w-6" aria-label="Move to backlog" onClick={event => { event.stopPropagation(); onRemoveFromSprint(ticket); }}><FolderOpen size={12} /></Button>}
+          <GripVertical size={11} className="text-muted-foreground/40" />
+        </div>
       </div>
       <p className="text-sm font-semibold leading-snug mb-2 line-clamp-2">{ticket.title}</p>
       <div className="flex items-center gap-1.5 mb-2 flex-wrap">
         <span className={cn("inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded-full", p.bg, p.color)}>
           <span className={cn("w-1.5 h-1.5 rounded-full", p.dot)} />{ticket.priority}
         </span>
-        <span className="text-[9px] bg-muted text-muted-foreground px-1.5 py-0.5 rounded-full">{ticket.storyPoints}sp</span>
+        <span className="text-[9px] bg-muted text-muted-foreground px-1.5 py-0.5 rounded-full">{ticket.storyPoints} Ticket Points</span>
       </div>
       {ticket.labels.length > 0 && (
         <div className="flex gap-1 flex-wrap mb-2">
@@ -252,7 +368,7 @@ function SummaryTab({ sprint }: { sprint: Sprint }) {
             <div className="flex gap-6 text-center shrink-0">
               <div><p className="text-2xl font-bold text-primary">{sprint.velocity}</p><p className="text-xs text-muted-foreground">Velocity</p></div>
               <div><p className="text-2xl font-bold">{sprint.capacity}%</p><p className="text-xs text-muted-foreground">Capacity</p></div>
-              <div><p className="text-2xl font-bold">{totalSP}sp</p><p className="text-xs text-muted-foreground">Total Points</p></div>
+              <div><p className="text-2xl font-bold">{totalSP} TP</p><p className="text-xs text-muted-foreground">Total Ticket Points</p></div>
             </div>
           </div>
           {/* Progress bar */}
@@ -262,7 +378,7 @@ function SummaryTab({ sprint }: { sprint: Sprint }) {
               <span className="font-bold text-primary">{pct}%</span>
             </div>
             <Progress value={pct} className="h-2.5" />
-            <p className="text-xs text-muted-foreground mt-1">{doneSP} of {totalSP} story points completed</p>
+            <p className="text-xs text-muted-foreground mt-1">{doneSP} of {totalSP} Ticket Points completed</p>
           </div>
         </CardContent>
       </Card>
@@ -308,7 +424,7 @@ function SummaryTab({ sprint }: { sprint: Sprint }) {
                   </div>
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-medium truncate">{t.title}</p>
-                    <p className="text-xs text-muted-foreground">{t.id} · {t.assignee}</p>
+                    <p className="text-xs text-muted-foreground">{t.itemId} · {t.assignee}</p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <span className={cn("text-[10px] font-bold px-1.5 py-0.5 rounded-full", p.bg, p.color)}>{t.priority}</span>
@@ -325,14 +441,22 @@ function SummaryTab({ sprint }: { sprint: Sprint }) {
 }
 
 // ─── BACKLOG TAB ─────────────────────────────────────────────────────────────
-type SortKey = "id" | "title" | "priority" | "assignee" | "status" | "storyPoints" | "dueDate";
+type SortKey = "itemId" | "title" | "priority" | "assignee" | "status" | "storyPoints";
 
-function BacklogTab({ sprint }: { sprint: Sprint }) {
+function BacklogTab({
+  sprint,
+  backlogTickets,
+  onAssignToSprint,
+}: {
+  sprint: Sprint;
+  backlogTickets: Ticket[];
+  onAssignToSprint?: (ticket: Ticket) => void;
+}) {
   const [search, setSearch] = useState("");
   const [pf, setPf] = useState("all");
   const [tf, setTf] = useState("all");
   const [sf, setSf] = useState("all");
-  const [sortKey, setSortKey] = useState<SortKey>("id");
+  const [sortKey, setSortKey] = useState<SortKey>("itemId");
   const [sortAsc, setSortAsc] = useState(true);
   const [page, setPage] = useState(1);
   const PER_PAGE = 8;
@@ -340,7 +464,7 @@ function BacklogTab({ sprint }: { sprint: Sprint }) {
   const PRIORITY_ORDER: Record<string, number> = { Critical: 0, High: 1, Medium: 2, Low: 3 };
 
   const filtered = sprint.tickets.filter(t =>
-    (search === "" || t.title.toLowerCase().includes(search.toLowerCase()) || t.id.toLowerCase().includes(search.toLowerCase())) &&
+    (search === "" || t.title.toLowerCase().includes(search.toLowerCase()) || t.itemId.toLowerCase().includes(search.toLowerCase())) &&
     (pf === "all" || t.priority === pf) &&
     (tf === "all" || t.type === tf) &&
     (sf === "all" || t.status === sf)
@@ -366,6 +490,33 @@ function BacklogTab({ sprint }: { sprint: Sprint }) {
 
   return (
     <div className="space-y-3">
+      <Card className="shadow-sm">
+        <CardHeader className="pb-2 pt-4 px-5">
+          <CardTitle className="text-sm font-semibold">Unassigned Project Backlog</CardTitle>
+        </CardHeader>
+        <CardContent className="px-5 pb-4">
+          {backlogTickets.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No unassigned work items are in this project's backlog.</p>
+          ) : (
+            <div className="space-y-2">
+              {backlogTickets.map(ticket => (
+                <div key={ticket.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-muted-foreground">{ticket.itemId}</p>
+                    <p className="truncate text-sm font-medium">{ticket.title}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {ticket.priority} · {ticket.storyPoints} Ticket Points · {ticket.assignee}
+                    </p>
+                  </div>
+                  {sprint.id && onAssignToSprint && <Button size="sm" variant="outline" onClick={() => onAssignToSprint(ticket)}>Add to {sprint.name}</Button>}
+                </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+      {sprint.id && (
+        <>
       {/* Filters */}
       <div className="flex flex-wrap gap-2 items-center">
         <div className="relative flex-1 min-w-[160px]">
@@ -393,7 +544,7 @@ function BacklogTab({ sprint }: { sprint: Sprint }) {
             {(["To Do","In Progress","Review","Testing","Done Story","Blocked Story"] as StoryStatus[]).map(s => <SelectItem key={s} value={s}>{s === "Done Story" ? "Done" : s === "Blocked Story" ? "Blocked" : s}</SelectItem>)}
           </SelectContent>
         </Select>
-        <span className="text-xs text-muted-foreground ml-auto">{filtered.length} tickets</span>
+        <span className="text-xs text-muted-foreground ml-auto">{filtered.length} work items in {sprint.name || "the selected sprint"}</span>
       </div>
 
       {/* Table */}
@@ -402,7 +553,7 @@ function BacklogTab({ sprint }: { sprint: Sprint }) {
           <table className="w-full text-sm">
             <thead className="bg-muted/50 border-b">
               <tr>
-                {([["id","ID"],["title","Title"],["priority","Priority"],["assignee","Assignee"],["status","Status"],["storyPoints","SP"],["dueDate","Due Date"]] as [SortKey,string][]).map(([k,l]) => (
+                {([["itemId","Ticket ID"],["title","Title"],["priority","Priority"],["assignee","Assignee"],["status","Status"],["storyPoints","Ticket Points"]] as [SortKey,string][]).map(([k,l]) => (
                   <th key={k} className="px-4 py-2.5 text-left font-semibold text-xs text-muted-foreground cursor-pointer hover:text-foreground select-none whitespace-nowrap" onClick={() => toggleSort(k)}>
                     <span className="flex items-center gap-1">{l}<SortIcon k={k} /></span>
                   </th>
@@ -420,7 +571,7 @@ function BacklogTab({ sprint }: { sprint: Sprint }) {
                     <tr key={t.id} className="border-b hover:bg-muted/20 transition-colors">
                       <td className="px-4 py-2.5">
                         <span className={cn("flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded border w-fit", tc.bg, tc.color, tc.border)}>
-                          <TI size={9} />{t.id}
+                          <TI size={9} />{t.itemId}
                         </span>
                       </td>
                       <td className="px-4 py-2.5 font-medium max-w-[220px]"><span className="line-clamp-1">{t.title}</span></td>
@@ -441,7 +592,6 @@ function BacklogTab({ sprint }: { sprint: Sprint }) {
                         </span>
                       </td>
                       <td className="px-4 py-2.5 text-center font-semibold text-primary">{t.storyPoints}</td>
-                      <td className="px-4 py-2.5 text-xs text-muted-foreground whitespace-nowrap">{new Date(t.dueDate).toLocaleDateString("en-GB",{day:"2-digit",month:"short"})}</td>
                     </tr>
                   );
                 })
@@ -460,14 +610,18 @@ function BacklogTab({ sprint }: { sprint: Sprint }) {
           </div>
         )}
       </Card>
+        </>
+      )}
     </div>
   );
 }
 
 // ─── BOARD TAB ────────────────────────────────────────────────────────────────
-function BoardTab({ sprint, onRequestMove }: {
+function BoardTab({ sprint, onRequestMove, onEditTicket, onRemoveFromSprint }: {
   sprint: Sprint;
-  onRequestMove: (ticketId: string, fromStatus: StoryStatus, toStatus: StoryStatus) => void;
+  onRequestMove: (sprintId: string, ticketId: string, fromStatus: StoryStatus, toStatus: StoryStatus) => void;
+  onEditTicket?: (ticket: Ticket) => void;
+  onRemoveFromSprint?: (ticket: Ticket) => void;
 }) {
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dragOverCol, setDragOverCol] = useState<StoryStatus | null>(null);
@@ -500,7 +654,7 @@ function BoardTab({ sprint, onRequestMove }: {
     const ticket = sprint.tickets.find(item => item.id === ticketId);
     clearTicketDrag();
     if (!ticket || ticket.status === columnId) return;
-    onRequestMove(ticketId, ticket.status, columnId);
+    onRequestMove(sprint.id, ticketId, ticket.status, columnId);
   };
 
   return (
@@ -544,7 +698,8 @@ function BoardTab({ sprint, onRequestMove }: {
                   <AnimatePresence>
                     {cards.map(t => (
                       <TicketCard key={t.id} ticket={t} isDragging={draggedId === t.id}
-                        onDragStart={startTicketDrag} onDragEnd={clearTicketDrag} />
+                        onDragStart={startTicketDrag} onDragEnd={clearTicketDrag}
+                        onEdit={onEditTicket} onRemoveFromSprint={onRemoveFromSprint} />
                     ))}
                   </AnimatePresence>
                   {cards.length === 0 && (
@@ -608,7 +763,7 @@ function TimelineTab({ sprints }: { sprints: Sprint[] }) {
                     <span className={cn("text-[10px] font-bold truncate", sp.status === "Planned" ? "text-slate-600" : "text-white")}>
                       {sp.name}
                     </span>
-                    {totalSP > 0 && <span className={cn("text-[9px] shrink-0", sp.status === "Planned" ? "text-slate-500" : "text-white/80")}>{totalSP}sp</span>}
+                    {totalSP > 0 && <span className={cn("text-[9px] shrink-0", sp.status === "Planned" ? "text-slate-500" : "text-white/80")}>{totalSP} TP</span>}
                   </div>
                 </div>
               );
@@ -636,7 +791,7 @@ function TimelineTab({ sprints }: { sprints: Sprint[] }) {
               <th className="py-2 text-left font-semibold">Start</th>
               <th className="py-2 text-left font-semibold">End</th>
               <th className="py-2 text-left font-semibold">Status</th>
-              <th className="py-2 text-right font-semibold">Story Pts</th>
+              <th className="py-2 text-right font-semibold">Ticket Points</th>
             </tr></thead>
             <tbody>
               {[...sprints].sort((a,b) => new Date(a.startDate).getTime()-new Date(b.startDate).getTime()).map(sp => (
@@ -751,20 +906,102 @@ function ReportsTab({ sprints, sprint }: { sprints: Sprint[]; sprint: Sprint }) 
 }
 
 // ─── DOCUMENTS TAB ────────────────────────────────────────────────────────────
-const FILE_ICON_COLOR: Record<string, string> = { PDF: "text-red-500", DOCX: "text-blue-500", XLSX: "text-green-600", PPTX: "text-orange-500" };
+const FILE_ICON_COLOR: Record<string, string> = { PDF: "text-red-500", DOCX: "text-blue-500", XLSX: "text-green-600", CSV: "text-emerald-600", PPTX: "text-orange-500" };
 
-function DocumentsTab() {
+function fileTypeLabel(type: string) {
+  if (type.includes("pdf")) return "PDF";
+  if (type.includes("word")) return "DOCX";
+  if (type.includes("sheet")) return "XLSX";
+  if (type.includes("csv")) return "CSV";
+  return type.toUpperCase();
+}
+
+function formatBytes(size: number) {
+  if (!Number.isFinite(size)) return "-";
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${Math.round(size / 1024)} KB`;
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function DocumentsTab({ projectId }: { projectId?: string }) {
   const [docs, setDocs] = useState<Doc[]>(MOCK_DOCS);
+  const [attachments, setAttachments] = useState<ProjectAttachment[]>([]);
   const [search, setSearch] = useState("");
   const [cat, setCat] = useState("all");
+  const [uploading, setUploading] = useState(false);
 
   const categories = ["all", ...Array.from(new Set(MOCK_DOCS.map(d => d.category)))];
-  const filtered = docs.filter(d =>
+  const displayedDocs = projectId
+    ? attachments.map(attachment => ({
+        id: attachment.id,
+        name: attachment.name,
+        type: fileTypeLabel(attachment.type),
+        size: formatBytes(attachment.size),
+        uploadedBy: attachment.uploadedBy,
+        date: attachment.uploadedAt,
+        category: "Board",
+      }))
+    : docs;
+  const filtered = displayedDocs.filter(d =>
     (search === "" || d.name.toLowerCase().includes(search.toLowerCase()) || d.uploadedBy.toLowerCase().includes(search.toLowerCase())) &&
     (cat === "all" || d.category === cat)
   );
 
   const handleDelete = (id: string) => setDocs(prev => prev.filter(d => d.id !== id));
+
+  const loadAttachments = useCallback(() => {
+    if (!projectId) return;
+    apiJson<{ attachments: ProjectAttachment[] }>(`/projects/${projectId}/attachments`)
+      .then(payload => setAttachments(payload.attachments))
+      .catch(() => setAttachments([]));
+  }, [projectId]);
+
+  useEffect(() => {
+    loadAttachments();
+  }, [loadAttachments]);
+
+  const handleUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || !projectId) return;
+    const formData = new FormData();
+    formData.set("file", file);
+    setUploading(true);
+    try {
+      const session = getAuthSession();
+      const response = await fetch(`/api/projects/${projectId}/attachments`, {
+        method: "POST",
+        headers: session ? { Authorization: `Bearer ${session.token}` } : undefined,
+        body: formData,
+      });
+      const payload = await response.json().catch(() => null) as { attachment?: ProjectAttachment; error?: string; message?: string } | null;
+      if (!response.ok || !payload?.attachment) throw new Error(payload?.message ?? payload?.error ?? "Upload failed.");
+      setAttachments(prev => [payload.attachment!, ...prev]);
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Unable to upload attachment.");
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const openAttachment = async (id: string, name: string) => {
+    if (!projectId) return;
+    const session = getAuthSession();
+    const response = await fetch(`/api/projects/${projectId}/attachments/${id}/download`, {
+      headers: session ? { Authorization: `Bearer ${session.token}` } : undefined,
+    });
+    if (!response.ok) {
+      alert("Unable to open attachment.");
+      return;
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = name;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div className="space-y-3">
@@ -780,7 +1017,10 @@ function DocumentsTab() {
             {categories.map(c => <SelectItem key={c} value={c}>{c === "all" ? "All Categories" : c}</SelectItem>)}
           </SelectContent>
         </Select>
-        <Button size="sm" className="gap-1.5 h-9 ml-auto"><Upload size={13} /> Upload</Button>
+        <label className={cn("ml-auto inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground shadow hover:bg-primary/90", uploading && "pointer-events-none opacity-60")}>
+          <Upload size={13} /> {uploading ? "Uploading..." : "Upload"}
+          <input type="file" className="hidden" accept=".pdf,.docx,.xlsx,.csv" onChange={handleUpload} />
+        </label>
       </div>
 
       {/* Document list */}
@@ -818,9 +1058,9 @@ function DocumentsTab() {
                   <td className="px-4 py-3 text-xs text-muted-foreground hidden sm:table-cell">{doc.size}</td>
                   <td className="px-4 py-3">
                     <div className="flex items-center justify-end gap-1">
-                      <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-primary"><Eye size={13} /></Button>
-                      <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-primary"><Download size={13} /></Button>
-                      <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-destructive" onClick={() => handleDelete(doc.id)}><Trash2 size={13} /></Button>
+                      <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-primary" onClick={() => openAttachment(doc.id, doc.name)}><Eye size={13} /></Button>
+                      <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-primary" onClick={() => openAttachment(doc.id, doc.name)}><Download size={13} /></Button>
+                      {!projectId && <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-destructive" onClick={() => handleDelete(doc.id)}><Trash2 size={13} /></Button>}
                     </div>
                   </td>
                 </tr>
@@ -829,7 +1069,7 @@ function DocumentsTab() {
           </tbody>
         </table>
       </Card>
-      <p className="text-xs text-muted-foreground">{filtered.length} of {docs.length} documents</p>
+      <p className="text-xs text-muted-foreground">{filtered.length} of {displayedDocs.length} documents</p>
     </div>
   );
 }
@@ -844,11 +1084,186 @@ const TABS: { id: Tab; label: string; icon: React.ElementType }[] = [
   { id: "documents", label: "Documents", icon: FolderOpen },
 ];
 
+export interface ApiProject {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  createdBy: string;
+  startDate: string;
+  endDate: string;
+  status: string;
+  imageColor: string;
+  assignedStaff: string[];
+  assignedInterns: string[];
+  members?: Array<{ userId: string; name: string; email: string; role: string; appRole: string; displayId: string }>;
+}
+
+function BoardCollaborationPanel({
+  project,
+  employees,
+  onProjectUpdated,
+}: {
+  project?: ApiProject;
+  employees: EmployeeOption[];
+  onProjectUpdated: (project: ApiProject) => void;
+}) {
+  const [selectedUserId, setSelectedUserId] = useState("");
+  const [commentBody, setCommentBody] = useState("");
+  const [comments, setComments] = useState<ProjectComment[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  const projectId = project?.id;
+  const loadComments = useCallback(() => {
+    if (!projectId) return;
+    apiJson<{ comments: ProjectComment[] }>(`/projects/${projectId}/comments`)
+      .then(payload => setComments(payload.comments))
+      .catch(() => setComments([]));
+  }, [projectId]);
+
+  useEffect(() => {
+    loadComments();
+  }, [loadComments]);
+
+  if (!project) return null;
+
+  const addMember = async () => {
+    if (!selectedUserId) return;
+    setLoading(true);
+    try {
+      const payload = await apiJson<{ project: ApiProject }>(`/projects/${project.id}/members`, {
+        method: "POST",
+        body: JSON.stringify({ userId: selectedUserId, role: "COLLABORATOR" }),
+      });
+      onProjectUpdated(payload.project);
+      setSelectedUserId("");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const addComment = async () => {
+    if (!commentBody.trim()) return;
+    setLoading(true);
+    try {
+      const payload = await apiJson<{ comment: ProjectComment }>(`/projects/${project.id}/comments`, {
+        method: "POST",
+        body: JSON.stringify({ body: commentBody.trim() }),
+      });
+      setComments(prev => [...prev, payload.comment]);
+      setCommentBody("");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="grid grid-cols-1 gap-3 lg:grid-cols-2 mb-4">
+      <Card className="shadow-sm">
+        <CardHeader className="pb-2 pt-4 px-5">
+          <CardTitle className="text-sm font-semibold flex items-center gap-2"><Users size={14} /> Board Members</CardTitle>
+        </CardHeader>
+        <CardContent className="px-5 pb-4 space-y-3">
+          <div className="flex flex-wrap gap-2">
+            {(project.members ?? []).map(member => (
+              <Badge key={member.userId} variant="outline" className="gap-1.5 py-1">
+                {member.name || member.userId}
+                <span className="text-[10px] text-muted-foreground">{member.role.toUpperCase() === "EMPLOYEE" ? "Resource" : member.role}</span>
+              </Badge>
+            ))}
+            {(project.members ?? []).length === 0 && <p className="text-xs text-muted-foreground">No collaborators added yet.</p>}
+          </div>
+          <div className="flex gap-2">
+            <Select value={selectedUserId} onValueChange={setSelectedUserId}>
+              <SelectTrigger className="h-9 text-xs"><SelectValue placeholder="Add authorized user" /></SelectTrigger>
+              <SelectContent>
+                {employees.map(employee => (
+                  <SelectItem key={employee.userId ?? employee.id} value={employee.userId ?? employee.id}>
+                    {employee.name} - {employee.designation}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button size="sm" className="h-9" disabled={!selectedUserId || loading} onClick={addMember}>Add</Button>
+          </div>
+        </CardContent>
+      </Card>
+      <Card className="shadow-sm">
+        <CardHeader className="pb-2 pt-4 px-5">
+          <CardTitle className="text-sm font-semibold flex items-center gap-2"><MessageSquare size={14} /> Board Comments</CardTitle>
+        </CardHeader>
+        <CardContent className="px-5 pb-4 space-y-3">
+          <div className="max-h-32 space-y-2 overflow-y-auto pr-1">
+            {comments.length === 0 ? <p className="text-xs text-muted-foreground">No comments yet.</p> : comments.map(comment => (
+              <div key={comment.id} className="rounded-lg border bg-muted/20 p-2">
+                <p className="text-xs font-semibold">{comment.authorName}</p>
+                <p className="text-xs text-foreground/80">{comment.body}</p>
+                <p className="text-[10px] text-muted-foreground">{new Date(comment.createdAt).toLocaleString()}</p>
+              </div>
+            ))}
+          </div>
+          <div className="flex gap-2">
+            <Input className="h-9 text-sm" value={commentBody} onChange={event => setCommentBody(event.target.value)} placeholder="Add a comment" />
+            <Button size="sm" className="h-9" disabled={!commentBody.trim() || loading} onClick={addComment}>Post</Button>
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
 export default function PlanWay() {
-  const isIntern = getAuthSession()?.user.role === "INTERN";
-  const [activeTab, setActiveTab] = useState<Tab>("summary");
-  const [selectedId, setSelectedId] = useState("S01");
-  const [sprintsData, setSprintsData] = useState<Sprint[]>(SPRINTS);
+  const { toast } = useToast();
+  const session = getAuthSession();
+  const isAdmin = session?.user.role === "ADMIN";
+  const isIntern = session?.user.role === "INTERN";
+  const routeParams = useParams<{ tab?: string }>();
+
+  const [activeTab, setActiveTab] = useState<Tab>(() => {
+    const tabParam = routeParams?.tab?.toLowerCase();
+    if (tabParam === "board" || tabParam === "active") return "board";
+    if (tabParam === "backlog") return "backlog";
+    if (tabParam === "timeline") return "timeline";
+    if (tabParam === "reports") return "reports";
+    if (tabParam === "documents") return "documents";
+    return "board";
+  });
+
+  useEffect(() => {
+    const tabParam = routeParams?.tab?.toLowerCase();
+    if (tabParam === "board" || tabParam === "active") setActiveTab("board");
+    else if (tabParam && ["summary", "backlog", "board", "timeline", "reports", "documents"].includes(tabParam)) {
+      setActiveTab(tabParam as Tab);
+    }
+  }, [routeParams?.tab]);
+
+  const [selectedId, setSelectedId] = useState("");
+  const [sprintsData, setSprintsData] = useState<Sprint[]>([]);
+  const [backlogTickets, setBacklogTickets] = useState<Ticket[]>([]);
+  const [sprintsLoading, setSprintsLoading] = useState(false);
+  const [sprintsError, setSprintsError] = useState("");
+  const sprintLoadRequestId = useRef(0);
+  const sprintProjectId = useRef("");
+
+  // Projects list and selected project
+  const [projectsList, setProjectsList] = useState<ApiProject[]>([]);
+  const [selectedProjectId, setSelectedProjectId] = useState<string>("");
+  const [projectsLoading, setProjectsLoading] = useState(false);
+  const [projectsError, setProjectsError] = useState("");
+
+  // Edit Project dialog state
+  const [showEditProjectDialog, setShowEditProjectDialog] = useState(false);
+  const [editProjectForm, setEditProjectForm] = useState({
+    name: "",
+    description: "",
+    category: "Web Application",
+    status: "Active",
+    startDate: "",
+    endDate: "",
+  });
+  const [editSubmitting, setEditSubmitting] = useState(false);
+  const [editError, setEditError] = useState("");
+
   const [showProjectDialog, setShowProjectDialog] = useState(false);
   const [employees, setEmployees] = useState<EmployeeOption[]>([]);
   const [projectForm, setProjectForm] = useState({ name: "", description: "", category: "Web Application", status: "Active", startDate: "", endDate: "", assignedEmployeeId: "" });
@@ -858,12 +1273,213 @@ export default function PlanWay() {
   const [assignmentEmployees, setAssignmentEmployees] = useState<EmployeeOption[]>([]);
   const [assignmentLoading, setAssignmentLoading] = useState(false);
   const [assignmentError, setAssignmentError] = useState("");
+  const [editingTicket, setEditingTicket] = useState<Ticket | null>(null);
+  const [taskEditForm, setTaskEditForm] = useState({
+    title: "", description: "", priority: "Medium" as Priority, assignedToUserId: "", dueDate: "",
+    startDate: "", severity: "Medium", stepsToReproduce: "", expectedResult: "", actualResult: "",
+  });
+  const [taskEditEmployees, setTaskEditEmployees] = useState<EmployeeOption[]>([]);
+  const [taskEditEmployeesLoaded, setTaskEditEmployeesLoaded] = useState(false);
+  const [taskEditError, setTaskEditError] = useState("");
+  const [taskEditSubmitting, setTaskEditSubmitting] = useState(false);
+  const [showSprintDialog, setShowSprintDialog] = useState(false);
+  const [sprintForm, setSprintForm] = useState({
+    sprintSlot: "1",
+    startDate: "",
+    endDate: "",
+    name: "",
+    status: "Planned" as Sprint["status"],
+  });
+  const [sprintError, setSprintError] = useState("");
+  const [sprintSubmitting, setSprintSubmitting] = useState(false);
+  const [assignmentSubmitting, setAssignmentSubmitting] = useState(false);
+
+  const loadSprints = useCallback(async (projectId: string, preferredSprintId?: string) => {
+    const requestId = ++sprintLoadRequestId.current;
+    if (sprintProjectId.current !== projectId) {
+      sprintProjectId.current = projectId;
+      setSprintsData([]);
+      setBacklogTickets([]);
+      setSelectedId("");
+    }
+    if (!projectId) {
+      setSprintsData([]);
+      setBacklogTickets([]);
+      setSelectedId("");
+      setSprintsError("");
+      setSprintsLoading(false);
+      return;
+    }
+
+    try {
+      setSprintsLoading(true);
+      setSprintsError("");
+      const [payload, tasksPayload] = await Promise.all([
+        apiJson<{ sprints: ApiSprint[] }>(`/projects/${encodeURIComponent(projectId)}/sprints`),
+        apiJson<{ tasks: ApiTask[] }>(`/tasks?projectId=${encodeURIComponent(projectId)}`),
+      ]);
+      if (requestId !== sprintLoadRequestId.current) return;
+      if (!Array.isArray(payload?.sprints)) {
+        throw new Error("The sprint service returned an invalid response.");
+      }
+      if (!Array.isArray(tasksPayload?.tasks)) {
+        throw new Error("The project work-item service returned an invalid response.");
+      }
+      const nextSprints = payload.sprints.map(item => mapApiSprint(item, tasksPayload.tasks));
+      setSprintsData(nextSprints);
+      const mappedTasks = tasksPayload.tasks.map(mapApiTicket);
+      setBacklogTickets(mappedTasks.filter(task => task.sprintId === null));
+      setSelectedId(current => {
+        const nextId = preferredSprintId ?? current;
+        return nextSprints.some(item => item.id === nextId) ? nextId : nextSprints[0]?.id ?? "";
+      });
+    } catch (error) {
+      if (requestId !== sprintLoadRequestId.current) return;
+      setSprintsError(error instanceof Error ? error.message : "Unable to load sprint data.");
+    } finally {
+      if (requestId === sprintLoadRequestId.current) setSprintsLoading(false);
+    }
+  }, []);
+
+  const loadProjects = useCallback(async () => {
+    try {
+      setProjectsLoading(true);
+      setProjectsError("");
+      const res = await apiJson<{ projects: ApiProject[] }>("/projects");
+      if (!Array.isArray(res?.projects)) {
+        throw new Error("The project service returned an invalid response.");
+      }
+      setProjectsList(res.projects);
+      setSelectedProjectId(current => {
+        if (current && res.projects.some(p => p.id === current)) return current;
+        return res.projects[0]?.id ?? "";
+      });
+    } catch (error) {
+      setProjectsError(error instanceof Error ? error.message : "Unable to load projects.");
+    } finally {
+      setProjectsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadProjects();
+    const handleUpdate = () => loadProjects();
+    window.addEventListener("project:updated", handleUpdate);
+    return () => window.removeEventListener("project:updated", handleUpdate);
+  }, [loadProjects]);
+
+  useEffect(() => {
+    void loadSprints(selectedProjectId);
+  }, [selectedProjectId, loadSprints]);
+
+  useEffect(() => {
+    const refreshSprints = () => void loadSprints(selectedProjectId);
+    window.addEventListener(APP_DATA_UPDATED_EVENT, refreshSprints);
+    return () => window.removeEventListener(APP_DATA_UPDATED_EVENT, refreshSprints);
+  }, [selectedProjectId, loadSprints]);
+
+  useEffect(() => {
+    apiJson<{ employees: EmployeeOption[] }>("/employees")
+      .then(payload => setEmployees(payload.employees.filter(employee => employee.status !== "Inactive")))
+      .catch(() => undefined);
+  }, []);
+
+  const currentEmployeeId = staff.find(employee => employee.userId === session?.user.userId)?.id ?? session?.user.userId ?? "";
+  const selectedProject = projectsList.find(p => p.id === selectedProjectId) ?? projectsList[0];
+  const canEditProject = isAdmin || (selectedProject && (
+    selectedProject.assignedStaff.includes(currentEmployeeId) ||
+    selectedProject.assignedStaff.includes(session?.user.userId ?? "")
+  ));
+
+  const handleProjectUpdated = (project: ApiProject) => {
+    setProjectsList(prev => prev.map(item => item.id === project.id ? project : item));
+  };
+
+  const createSprint = async () => {
+    if (!selectedProject) return;
+    setSprintError("");
+    if (!sprintForm.startDate || !sprintForm.endDate) {
+      setSprintError("Start date and end date are required.");
+      return;
+    }
+    if (sprintForm.startDate.slice(0, 7) !== sprintForm.endDate.slice(0, 7)) {
+      setSprintError("Sprint dates must stay inside the same month.");
+      return;
+    }
+    setSprintSubmitting(true);
+    try {
+      const created = await apiJson<{ sprint: { id: string | number } }>(`/projects/${selectedProject.id}/sprints`, {
+        method: "POST",
+        body: JSON.stringify({
+          ...sprintForm,
+          sprintSlot: Number(sprintForm.sprintSlot),
+          name: sprintForm.name.trim() || `Sprint ${sprintForm.sprintSlot}`,
+        }),
+      });
+      const createdSprintId = String(created.sprint.id);
+      setSelectedId(createdSprintId);
+      await loadSprints(selectedProject.id, createdSprintId);
+      setShowSprintDialog(false);
+      setSprintForm({ sprintSlot: "1", startDate: "", endDate: "", name: "", status: "Planned" });
+      toast({ title: "Sprint created", description: "Monthly sprint limit validated by the backend." });
+    } catch (error) {
+      setSprintError(error instanceof Error ? error.message : "Unable to create sprint.");
+    } finally {
+      setSprintSubmitting(false);
+    }
+  };
+
+  const openEditProject = () => {
+    if (!selectedProject) return;
+    setEditProjectForm({
+      name: selectedProject.name || "",
+      description: selectedProject.description || "",
+      category: selectedProject.category || "Web Application",
+      status: selectedProject.status || "Active",
+      startDate: selectedProject.startDate || "",
+      endDate: selectedProject.endDate || "",
+    });
+    setEditError("");
+    setShowEditProjectDialog(true);
+  };
+
+  const handleUpdateProject = async () => {
+    if (!selectedProject) return;
+    if (!editProjectForm.name.trim()) {
+      setEditError("Project name is required.");
+      return;
+    }
+    setEditSubmitting(true);
+    setEditError("");
+    try {
+      const res = await apiJson<{ project: ApiProject; message?: string }>(`/projects/${selectedProject.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          ...editProjectForm,
+          name: editProjectForm.name.trim(),
+          description: editProjectForm.description.trim(),
+        }),
+      });
+      if (res?.project) {
+        setProjectsList(prev => prev.map(p => p.id === res.project.id ? res.project : p));
+      }
+      toast({
+        title: "Project updated",
+        description: `Project "${editProjectForm.name.trim()}" updated successfully.`,
+      });
+      setShowEditProjectDialog(false);
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : "Unable to update project.");
+    } finally {
+      setEditSubmitting(false);
+    }
+  };
 
   useEffect(() => {
     if (!showProjectDialog) return;
     apiJson<{ employees: EmployeeOption[] }>("/employees")
       .then(payload => setEmployees(payload.employees))
-      .catch(error => setProjectError(error instanceof Error ? error.message : "Unable to load employees."));
+      .catch(error => setProjectError(error instanceof Error ? error.message : "Unable to load resources."));
   }, [showProjectDialog]);
 
   useEffect(() => {
@@ -881,7 +1497,7 @@ export default function PlanWay() {
       })
       .catch(error => {
         if (!cancelled) {
-          setAssignmentError(error instanceof Error ? error.message : "Unable to load employees.");
+          setAssignmentError(error instanceof Error ? error.message : "Unable to load resources.");
         }
       })
       .finally(() => {
@@ -893,16 +1509,38 @@ export default function PlanWay() {
     };
   }, [pendingSprintAssignment !== null]);
 
+  useEffect(() => {
+    if (!editingTicket || taskEditEmployeesLoaded) return;
+    let cancelled = false;
+    apiJson<{ employees: EmployeeOption[] }>("/employees")
+      .then(payload => {
+        if (cancelled) return;
+        setTaskEditEmployees(payload.employees.filter(employee =>
+          employee.status !== "Inactive" && employee.role?.toUpperCase() === "EMPLOYEE"
+        ));
+        setTaskEditEmployeesLoaded(true);
+      })
+      .catch(error => {
+        if (!cancelled) {
+          setTaskEditError(error instanceof Error ? error.message : "Unable to load active assignees.");
+          setTaskEditEmployeesLoaded(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [editingTicket, taskEditEmployeesLoaded]);
+
   const createProject = async () => {
     if (!projectForm.name.trim() || !projectForm.assignedEmployeeId) {
-      setProjectError("Project name and employee assignment are required.");
+      setProjectError("Project name and resource assignment are required.");
       return;
     }
 
     setProjectSubmitting(true);
     setProjectError("");
     try {
-      await apiJson("/projects", {
+      const res = await apiJson<{ project: ApiProject }>("/projects", {
         method: "POST",
         body: JSON.stringify({
           ...projectForm,
@@ -910,8 +1548,13 @@ export default function PlanWay() {
           description: projectForm.description.trim(),
         }),
       });
+      if (res?.project) {
+        setProjectsList(prev => [res.project, ...prev]);
+        setSelectedProjectId(res.project.id);
+      }
       setProjectForm({ name: "", description: "", category: "Web Application", status: "Active", startDate: "", endDate: "", assignedEmployeeId: "" });
       setShowProjectDialog(false);
+      toast({ title: "Project created", description: "New project has been created and assigned." });
     } catch (error) {
       setProjectError(error instanceof Error ? error.message : "Unable to create project.");
     } finally {
@@ -919,47 +1562,163 @@ export default function PlanWay() {
     }
   };
 
-  const sprint = sprintsData.find(s => s.id === selectedId) ?? sprintsData[0];
+  const sprint = sprintsData.find(s => s.id === selectedId) ?? sprintsData[0] ?? {
+    id: "",
+    name: "",
+    duration: "",
+    startDate: "",
+    endDate: "",
+    status: "Planned" as const,
+    goal: "",
+    capacity: 0,
+    velocity: 0,
+    tickets: [],
+  };
 
-  const requestSprintAssignment = (ticketId: string, fromStatus: StoryStatus, toStatus: StoryStatus) => {
-    const ticket = sprint.tickets.find(item => item.id === ticketId);
+  const openTaskEditor = (ticket: Ticket) => {
+    setEditingTicket(ticket);
+    setTaskEditEmployeesLoaded(false);
+    setTaskEditForm({
+      title: ticket.title,
+      description: ticket.description,
+      priority: ticket.priority,
+      assignedToUserId: ticket.assignedToUserId,
+      dueDate: ticket.dueDate,
+      startDate: ticket.startDate,
+      severity: ticket.severity || "Medium",
+      stepsToReproduce: ticket.stepsToReproduce,
+      expectedResult: ticket.expectedResult,
+      actualResult: ticket.actualResult,
+    });
+    setTaskEditError("");
+  };
+
+  const saveSprintTask = async () => {
+    if (!editingTicket || !taskEditForm.title.trim() || !taskEditForm.assignedToUserId) {
+      setTaskEditError("Title and an active assignee are required.");
+      return;
+    }
+
+    setTaskEditSubmitting(true);
+    setTaskEditError("");
+    try {
+      await apiJson<{ task: ApiTask }>(`/tasks/${encodeURIComponent(editingTicket.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          expectedVersion: editingTicket.version,
+          title: taskEditForm.title.trim(),
+          description: taskEditForm.description,
+          priority: taskEditForm.priority,
+          assignedToUserId: taskEditForm.assignedToUserId,
+          dueDate: taskEditForm.dueDate || null,
+          startDate: editingTicket.workItemType === "TASK" ? taskEditForm.startDate || null : undefined,
+          severity: editingTicket.workItemType === "BUG" ? taskEditForm.severity : undefined,
+          stepsToReproduce: editingTicket.workItemType === "BUG" ? taskEditForm.stepsToReproduce : undefined,
+          expectedResult: editingTicket.workItemType === "BUG" ? taskEditForm.expectedResult : undefined,
+          actualResult: editingTicket.workItemType === "BUG" ? taskEditForm.actualResult : undefined,
+        }),
+      });
+      await loadSprints(selectedProjectId);
+      setEditingTicket(null);
+      toast({ title: "Work item updated", description: "Sprint Management and Task Board now use the saved task." });
+    } catch (error) {
+      setTaskEditError(error instanceof Error ? error.message : "Unable to update the work item.");
+    } finally {
+      setTaskEditSubmitting(false);
+    }
+  };
+
+  const updateSprintMembership = async (ticket: Ticket, nextSprintId: string | null) => {
+    try {
+      await apiJson(`/tasks/${encodeURIComponent(ticket.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ expectedVersion: ticket.version, sprintId: nextSprintId }),
+      });
+      await loadSprints(selectedProjectId);
+      toast({
+        title: nextSprintId ? "Work item assigned to sprint" : "Work item moved to backlog",
+        description: `${ticket.itemId} was saved.`,
+      });
+    } catch (error) {
+      toast({
+        title: "Unable to update sprint assignment",
+        description: error instanceof Error ? error.message : "Please try again.",
+        variant: "destructive",
+      });
+    }
+  };
+
+  const requestSprintAssignment = (sprintId: string, ticketId: string, fromStatus: StoryStatus, toStatus: StoryStatus) => {
+    const sourceSprint = sprintsData.find(item => item.id === sprintId);
+    const ticket = sourceSprint?.tickets.find(item => item.id === ticketId);
     if (!ticket || ticket.status !== fromStatus) return;
+    if (!taskStatusForSprintColumn(ticket.workItemType, toStatus)) {
+      toast({
+        title: "Status is not available for this work-item type",
+        description: `${ticket.itemId} must use its existing workflow statuses.`,
+        variant: "destructive",
+      });
+      return;
+    }
     setAssignmentError("");
     setPendingSprintAssignment({
-      sprintId: sprint.id,
+      sprintId,
       ticket,
       fromStatus,
       toStatus,
       employeeId: "",
+      reason: "",
     });
   };
 
-  const confirmSprintAssignment = () => {
+  const confirmSprintAssignment = async () => {
     if (!pendingSprintAssignment?.employeeId) return;
+    const reason = pendingSprintAssignment.reason.trim();
+    if (!reason) {
+      setAssignmentError("Proof / reason for change is required.");
+      return;
+    }
     const employee = assignmentEmployees.find(item =>
       (item.userId ?? item.id) === pendingSprintAssignment.employeeId
     );
     if (!employee) {
-      setAssignmentError("Select an active employee to assign this work.");
+      setAssignmentError("Select an active resource to assign this work.");
       return;
     }
 
-    setSprintsData(prev => prev.map(sp =>
-      sp.id === pendingSprintAssignment.sprintId
-        ? {
-            ...sp,
-            tickets: sp.tickets.map(ticket => ticket.id === pendingSprintAssignment.ticket.id
-              ? {
-                  ...ticket,
-                  status: pendingSprintAssignment.toStatus,
-                  assignee: employee.name,
-                  progress: pendingSprintAssignment.toStatus === "Done Story" ? 100 : ticket.progress,
-                }
-              : ticket),
-          }
-        : sp
-    ));
-    setPendingSprintAssignment(null);
+    setAssignmentSubmitting(true);
+    setAssignmentError("");
+    try {
+      await apiJson(`/tasks/${encodeURIComponent(pendingSprintAssignment.ticket.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          expectedVersion: pendingSprintAssignment.ticket.version,
+          status: taskStatusForSprintColumn(
+            pendingSprintAssignment.ticket.workItemType,
+            pendingSprintAssignment.toStatus,
+          ),
+          assignedToUserId: pendingSprintAssignment.employeeId,
+          sprintId: Number(pendingSprintAssignment.sprintId),
+          changeReason: reason,
+          notifyAssignment: true,
+        }),
+      });
+      createBoardMoveAudit({
+        cardId: pendingSprintAssignment.ticket.id,
+        cardName: pendingSprintAssignment.ticket.title,
+        oldStatus: pendingSprintAssignment.fromStatus,
+        newStatus: pendingSprintAssignment.toStatus,
+        reason: "Assigned to Another Person",
+        comment: `Previous assignee: ${pendingSprintAssignment.ticket.assignee}. New assignee: ${employee.name}. Proof / Reason: ${reason}`,
+        movedBy: session?.user.fullName ?? session?.user.userId ?? "Unknown user",
+      });
+      await loadSprints(selectedProjectId);
+      setPendingSprintAssignment(null);
+    } catch (error) {
+      setAssignmentError(error instanceof Error ? error.message : "Unable to update the sprint task.");
+    } finally {
+      setAssignmentSubmitting(false);
+    }
   };
 
   return (
@@ -972,28 +1731,149 @@ export default function PlanWay() {
             <span className="text-muted-foreground font-normal text-lg ml-2">/ Sprint Planning</span>
           </h1>
         </div>
-        <div className="flex items-center gap-2">
-          <Badge variant="outline" className={cn("px-3 py-1 font-semibold text-xs", STATUS_BADGE[sprint.status])}>{sprint.status} Sprint</Badge>
-          <Select value={selectedId} onValueChange={setSelectedId}>
-            <SelectTrigger className="w-48 h-8 text-xs gap-1">
-              <ChevronDown size={12} /><SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {sprintsData.map(s => <SelectItem key={s.id} value={s.id}>{s.name} ({s.status})</SelectItem>)}
-            </SelectContent>
-          </Select>
+        <div className="flex items-center gap-2 flex-wrap">
+          {projectsList.length > 0 && (
+            <Select value={selectedProjectId} onValueChange={setSelectedProjectId}>
+              <SelectTrigger className="w-44 h-8 text-xs gap-1">
+                <FolderKanban size={12} className="text-primary shrink-0" />
+                <SelectValue placeholder="Select Project" />
+              </SelectTrigger>
+              <SelectContent>
+                {projectsList.map(p => (
+                  <SelectItem key={p.id} value={p.id}>{p.name} ({p.status})</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+
+          {sprint.id && (
+            <>
+              <Badge variant="outline" className={cn("px-3 py-1 font-semibold text-xs", STATUS_BADGE[sprint.status])}>{sprint.status} Sprint</Badge>
+              <Select value={selectedId} onValueChange={setSelectedId}>
+                <SelectTrigger className="w-44 h-8 text-xs gap-1">
+                  <ChevronDown size={12} /><SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {sprintsData.map(s => <SelectItem key={s.id} value={s.id}>{s.name} ({s.status})</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </>
+          )}
+
+          {canEditProject && selectedProject && (
+            <Button size="sm" variant="outline" className="gap-1.5 h-8 text-xs" onClick={openEditProject}>
+              <Pencil size={12} /> Edit Project
+            </Button>
+          )}
+
+          {isAdmin && (
+            <Button size="sm" variant="outline" className="gap-1.5 h-8 text-xs" onClick={() => { setProjectError(""); setShowProjectDialog(true); }}>
+              <Plus size={13} /> New Project
+            </Button>
+          )}
+
+          {selectedProject && !isIntern && (
+            <Button size="sm" variant="outline" className="gap-1.5 h-8 text-xs" onClick={() => { setSprintError(""); setShowSprintDialog(true); }}>
+              <CalendarDays size={13} /> New Sprint
+            </Button>
+          )}
+
           {!isIntern && (
-            <div className="flex items-center gap-2">
-              <Button size="sm" variant="outline" className="gap-1.5 h-8 text-xs" onClick={() => { setProjectError(""); setShowProjectDialog(true); }}>
-                <Plus size={13} /> New Project
-              </Button>
-              <Button size="sm" className="gap-1.5 h-8 text-xs" onClick={() => window.location.assign("/tasks?createTicket=1")}>
-                <Plus size={13} /> New Ticket
-              </Button>
-            </div>
+            <Button size="sm" className="gap-1.5 h-8 text-xs" onClick={() => {
+              const params = new URLSearchParams({ createTicket: "1" });
+              if (selectedProject) params.set("projectId", selectedProject.id);
+              if (sprint.id) params.set("sprintId", sprint.id);
+              window.location.assign(`/tasks?${params.toString()}`);
+            }}>
+              <Plus size={13} /> New Ticket
+            </Button>
           )}
         </div>
       </div>
+
+      {/* Edit Project Dialog */}
+      <Dialog open={showEditProjectDialog} onOpenChange={setShowEditProjectDialog}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Pencil size={16} /> Edit Project: {selectedProject?.name}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="grid gap-4 py-2">
+            <div className="space-y-1.5">
+              <Label>Project name <span className="text-destructive">*</span></Label>
+              <Input
+                value={editProjectForm.name}
+                onChange={e => setEditProjectForm(prev => ({ ...prev, name: e.target.value }))}
+                placeholder="Website Development"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>Description</Label>
+              <Input
+                value={editProjectForm.description}
+                onChange={e => setEditProjectForm(prev => ({ ...prev, description: e.target.value }))}
+                placeholder="Project description"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label>Category</Label>
+                <Select
+                  value={editProjectForm.category}
+                  onValueChange={value => setEditProjectForm(prev => ({ ...prev, category: value }))}
+                >
+                  <SelectTrigger><SelectValue placeholder="Select Category" /></SelectTrigger>
+                  <SelectContent>
+                    {["Web Application", "Mobile App", "UI/UX Design", "Data & AI", "Infrastructure", "Research", "HR & Operations"].map(c => (
+                      <SelectItem key={c} value={c}>{c}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Status</Label>
+                <Select
+                  value={editProjectForm.status}
+                  onValueChange={value => setEditProjectForm(prev => ({ ...prev, status: value }))}
+                >
+                  <SelectTrigger><SelectValue placeholder="Select Status" /></SelectTrigger>
+                  <SelectContent>
+                    {["Planning", "Active", "On Hold", "Completed", "Cancelled"].map(s => (
+                      <SelectItem key={s} value={s}>{s}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label>Start date</Label>
+                <Input
+                  type="date"
+                  value={editProjectForm.startDate}
+                  onChange={e => setEditProjectForm(prev => ({ ...prev, startDate: e.target.value }))}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label>End date</Label>
+                <Input
+                  type="date"
+                  value={editProjectForm.endDate}
+                  onChange={e => setEditProjectForm(prev => ({ ...prev, endDate: e.target.value }))}
+                />
+              </div>
+            </div>
+            {editError && <p className="text-sm text-destructive">{editError}</p>}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowEditProjectDialog(false)}>Cancel</Button>
+            <Button onClick={handleUpdateProject} disabled={editSubmitting}>
+              {editSubmitting ? "Saving Changes..." : "Save Changes"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={showProjectDialog} onOpenChange={setShowProjectDialog}>
         <DialogContent className="max-w-lg">
@@ -1008,9 +1888,9 @@ export default function PlanWay() {
               <Input value={projectForm.description} onChange={e => setProjectForm(prev => ({ ...prev, description: e.target.value }))} placeholder="Project description" />
             </div>
             <div className="space-y-1.5">
-              <Label>Assign employee</Label>
+              <Label>Assign resource</Label>
               <Select value={projectForm.assignedEmployeeId} onValueChange={value => setProjectForm(prev => ({ ...prev, assignedEmployeeId: value }))}>
-                <SelectTrigger><SelectValue placeholder="Select an employee" /></SelectTrigger>
+                <SelectTrigger><SelectValue placeholder="Select a resource" /></SelectTrigger>
                 <SelectContent>
                   {employees.map(employee => <SelectItem key={employee.id} value={employee.id}>{employee.name} - {employee.designation}</SelectItem>)}
                 </SelectContent>
@@ -1025,6 +1905,54 @@ export default function PlanWay() {
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowProjectDialog(false)}>Cancel</Button>
             <Button onClick={createProject} disabled={projectSubmitting}>{projectSubmitting ? "Creating..." : "Create Project"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={showSprintDialog} onOpenChange={setShowSprintDialog}>
+        <DialogContent className="max-w-md">
+          <DialogHeader><DialogTitle>Create Monthly Sprint</DialogTitle></DialogHeader>
+          <div className="grid gap-4 py-2">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label>Sprint slot</Label>
+                <Select value={sprintForm.sprintSlot} onValueChange={value => setSprintForm(prev => ({ ...prev, sprintSlot: value }))}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="1">Sprint 1</SelectItem>
+                    <SelectItem value="2">Sprint 2</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Status</Label>
+                <Select value={sprintForm.status} onValueChange={value => setSprintForm(prev => ({ ...prev, status: value as Sprint["status"] }))}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {(["Planned", "Active", "Completed"] as Sprint["status"][]).map(status => <SelectItem key={status} value={status}>{status}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label>Sprint name</Label>
+              <Input value={sprintForm.name} onChange={event => setSprintForm(prev => ({ ...prev, name: event.target.value }))} placeholder={`Sprint ${sprintForm.sprintSlot}`} />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label>Start date</Label>
+                <Input type="date" value={sprintForm.startDate} onChange={event => setSprintForm(prev => ({ ...prev, startDate: event.target.value }))} />
+              </div>
+              <div className="space-y-1.5">
+                <Label>End date</Label>
+                <Input type="date" value={sprintForm.endDate} onChange={event => setSprintForm(prev => ({ ...prev, endDate: event.target.value }))} />
+              </div>
+            </div>
+            {sprintError && <p className="text-sm text-destructive">{sprintError}</p>}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowSprintDialog(false)}>Cancel</Button>
+            <Button onClick={createSprint} disabled={sprintSubmitting}>{sprintSubmitting ? "Creating..." : "Create Sprint"}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -1057,7 +1985,7 @@ export default function PlanWay() {
                   )}
                   disabled={assignmentLoading || Boolean(assignmentError)}
                 >
-                  <SelectTrigger><SelectValue placeholder={assignmentLoading ? "Loading employees..." : "Select Employee"} /></SelectTrigger>
+                  <SelectTrigger><SelectValue placeholder={assignmentLoading ? "Loading resources..." : "Select Resource"} /></SelectTrigger>
                   <SelectContent>
                     {assignmentEmployees.map(employee => (
                       <SelectItem key={employee.id} value={employee.userId ?? employee.id}>
@@ -1067,9 +1995,21 @@ export default function PlanWay() {
                   </SelectContent>
                 </Select>
               </div>
+              <div className="space-y-1.5">
+                <Label>Proof / Reason for Change <span className="text-destructive">*</span></Label>
+                <Textarea
+                  value={pendingSprintAssignment.reason}
+                  onChange={event => {
+                    setPendingSprintAssignment(current => current ? { ...current, reason: event.target.value } : current);
+                    if (assignmentError === "Proof / reason for change is required.") setAssignmentError("");
+                  }}
+                  placeholder="Document why this work is being moved or reassigned."
+                  className="min-h-[90px]"
+                />
+              </div>
               {assignmentError && <p className="text-sm text-destructive">{assignmentError}</p>}
               {!assignmentLoading && !assignmentError && assignmentEmployees.length === 0 && (
-                <p className="text-sm text-muted-foreground">No active employees are available to assign.</p>
+                <p className="text-sm text-muted-foreground">No active resources are available to assign.</p>
               )}
             </div>
           )}
@@ -1077,13 +2017,100 @@ export default function PlanWay() {
             <Button variant="outline" onClick={() => setPendingSprintAssignment(null)}>Cancel</Button>
             <Button
               onClick={confirmSprintAssignment}
-              disabled={assignmentLoading || Boolean(assignmentError) || !pendingSprintAssignment?.employeeId}
+              disabled={assignmentLoading || assignmentSubmitting || Boolean(assignmentError) || !pendingSprintAssignment?.employeeId || !pendingSprintAssignment?.reason.trim()}
             >
-              Assign
+              {assignmentSubmitting ? "Saving..." : "Assign"}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <Dialog open={editingTicket !== null} onOpenChange={open => !open && setEditingTicket(null)}>
+        <DialogContent className="sm:max-w-lg max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Edit {editingTicket?.itemId ?? "Work Item"}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="space-y-1.5">
+              <Label>Title</Label>
+              <Input value={taskEditForm.title} onChange={event => setTaskEditForm(current => ({ ...current, title: event.target.value }))} />
+            </div>
+            <div className="space-y-1.5">
+              <Label>Description</Label>
+              <Textarea rows={3} value={taskEditForm.description} onChange={event => setTaskEditForm(current => ({ ...current, description: event.target.value }))} />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label>Priority / Ticket Points</Label>
+                <Select value={taskEditForm.priority} onValueChange={priority => setTaskEditForm(current => ({ ...current, priority: priority as Priority }))}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {(["Low", "Medium", "High", "Critical"] as Priority[]).map(priority => (
+                      <SelectItem key={priority} value={priority}>{priority} · {ticketPointsForPriority(priority)} TP</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Assignee</Label>
+                <Select value={taskEditForm.assignedToUserId} onValueChange={assignedToUserId => setTaskEditForm(current => ({ ...current, assignedToUserId }))}>
+                  <SelectTrigger><SelectValue placeholder="Select an active resource" /></SelectTrigger>
+                  <SelectContent>
+                    {taskEditEmployees.map(employee => (
+                      <SelectItem key={employee.userId ?? employee.id} value={employee.userId ?? employee.id}>{employee.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className={editingTicket?.workItemType === "TASK" ? "grid grid-cols-2 gap-3" : "space-y-1.5"}>
+              {editingTicket?.workItemType === "TASK" && (
+                <div className="space-y-1.5">
+                  <Label>Start date</Label>
+                  <Input type="date" value={taskEditForm.startDate} onChange={event => setTaskEditForm(current => ({ ...current, startDate: event.target.value }))} />
+                </div>
+              )}
+              <div className="space-y-1.5">
+                <Label>Due date</Label>
+                <Input type="date" value={taskEditForm.dueDate} onChange={event => setTaskEditForm(current => ({ ...current, dueDate: event.target.value }))} />
+              </div>
+            </div>
+            {editingTicket?.workItemType === "BUG" && (
+              <div className="space-y-3 rounded-lg border p-3">
+                <div className="space-y-1.5">
+                  <Label>Severity</Label>
+                  <Select value={taskEditForm.severity} onValueChange={severity => setTaskEditForm(current => ({ ...current, severity }))}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>{(["Low", "Medium", "High", "Critical"]).map(severity => <SelectItem key={severity} value={severity}>{severity}</SelectItem>)}</SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Steps to reproduce</Label>
+                  <Textarea rows={2} value={taskEditForm.stepsToReproduce} onChange={event => setTaskEditForm(current => ({ ...current, stepsToReproduce: event.target.value }))} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Expected result</Label>
+                  <Textarea rows={2} value={taskEditForm.expectedResult} onChange={event => setTaskEditForm(current => ({ ...current, expectedResult: event.target.value }))} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Actual result</Label>
+                  <Textarea rows={2} value={taskEditForm.actualResult} onChange={event => setTaskEditForm(current => ({ ...current, actualResult: event.target.value }))} />
+                </div>
+              </div>
+            )}
+            {taskEditError && <p className="text-sm text-destructive">{taskEditError}</p>}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEditingTicket(null)}>Cancel</Button>
+            <Button onClick={saveSprintTask} disabled={taskEditSubmitting}>
+              {taskEditSubmitting ? "Saving..." : "Save Changes"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Tab bar */}
+      <BoardCollaborationPanel project={selectedProject} employees={employees} onProjectUpdated={handleProjectUpdated} />
 
       {/* Tab bar */}
       <div className="flex border-b mb-4 overflow-x-auto">
@@ -1103,16 +2130,59 @@ export default function PlanWay() {
 
       {/* Tab content */}
       <div className="flex-1 overflow-auto">
-        <AnimatePresence mode="wait">
-          <motion.div key={activeTab} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }}>
-            {activeTab === "summary"   && <SummaryTab sprint={sprint} />}
-            {activeTab === "backlog"   && <BacklogTab sprint={sprint} />}
-            {activeTab === "board"     && <BoardTab sprint={sprint} onRequestMove={requestSprintAssignment} />}
-            {activeTab === "timeline"  && <TimelineTab sprints={sprintsData} />}
-            {activeTab === "reports"   && <ReportsTab sprints={sprintsData} sprint={sprint} />}
-            {activeTab === "documents" && <DocumentsTab />}
-          </motion.div>
-        </AnimatePresence>
+        {activeTab === "documents" ? (
+          <DocumentsTab projectId={selectedProject?.id} />
+        ) : projectsLoading ? (
+          <p className="text-sm text-muted-foreground">Loading projects...</p>
+        ) : sprintsLoading ? (
+          <p className="text-sm text-muted-foreground">Loading sprint data...</p>
+        ) : projectsError ? (
+          <p className="text-sm text-destructive">{projectsError}</p>
+        ) : sprintsError ? (
+          <p className="text-sm text-destructive">{sprintsError}</p>
+        ) : !selectedProjectId ? (
+          <p className="text-sm text-muted-foreground">No projects are available to display.</p>
+        ) : !sprint.id && activeTab !== "backlog" ? (
+          <p className="text-sm text-muted-foreground">No sprints have been created for this project.</p>
+        ) : (
+          <AnimatePresence mode="wait">
+            <motion.div key={activeTab} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }}>
+              {activeTab === "summary"   && <SummaryTab sprint={sprint} />}
+              {activeTab === "backlog" && (
+                <BacklogTab
+                  sprint={sprint}
+                  backlogTickets={backlogTickets}
+                  onAssignToSprint={isAdmin ? ticket => updateSprintMembership(ticket, sprint.id) : undefined}
+                />
+              )}
+              {activeTab === "board" && (
+                <div className="space-y-6">
+                  {sprintsData.map(boardSprint => (
+                    <section key={boardSprint.id} className="space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h2 className="text-base font-semibold">{boardSprint.name}</h2>
+                          <p className="text-xs text-muted-foreground">{boardSprint.duration}</p>
+                        </div>
+                        <Badge variant="outline" className={cn("text-xs font-semibold", STATUS_BADGE[boardSprint.status])}>
+                          {boardSprint.status}
+                        </Badge>
+                      </div>
+                      <BoardTab
+                        sprint={boardSprint}
+                        onRequestMove={requestSprintAssignment}
+                        onEditTicket={isAdmin ? openTaskEditor : undefined}
+                        onRemoveFromSprint={isAdmin ? ticket => updateSprintMembership(ticket, null) : undefined}
+                      />
+                    </section>
+                  ))}
+                </div>
+              )}
+              {activeTab === "timeline"  && <TimelineTab sprints={sprintsData} />}
+              {activeTab === "reports"   && <ReportsTab sprints={sprintsData} sprint={sprint} />}
+            </motion.div>
+          </AnimatePresence>
+        )}
       </div>
     </div>
   );

@@ -22,7 +22,7 @@ interface SidebarProps {
 
 const RESOURCE_LINKS = [
   { href: "/students",      label: "Interns",          icon: GraduationCap },
-  { href: "/staff",         label: "Employees",        icon: Users },
+  { href: "/staff",         label: "Resources",        icon: Users },
   { href: "/performance",   label: "Performance",      icon: TrendingUp },
   { href: "/reports",       label: "Reports",          icon: BarChart3 },
   { href: "/leave",         label: "Leave",            icon: CalendarDays },
@@ -37,25 +37,26 @@ const PLANYWAY_LINKS = [
   { href: "/admin/dashboard", label: "Dashboard",       icon: LayoutDashboard },
   { href: "/planway/active",    label: "Sprint Management", icon: Kanban },
   { href: "/tasks",                label: "Task Board",        icon: LayoutTemplate },
-  { href: "/reports",  label: "Analytics",       icon: Activity },
+  { href: "/reports",  label: "Analysis",        icon: Activity },
 ];
 
 const STAFF_LINKS = [
-  { href: "/employee/dashboard", label: "Dashboard",      icon: LayoutDashboard },
-  { href: "/students",        label: "My Interns",    icon: GraduationCap },
-  { href: "/projects",        label: "Projects",       icon: FolderOpen },
-  { href: "/tasks",           label: "Tasks",          icon: ClipboardCheck },
-  { href: "/leave",           label: "Leave",          icon: CalendarDays },
-  { href: "/calendar",        label: "Calendar",       icon: Calendar },
-  { href: "/notifications",   label: "Notifications",  icon: Bell },
-  { href: "/commands",        label: "Chat Center",    icon: MessageSquare },
-  { href: "/settings",        label: "Settings",       icon: Settings },
-  { href: "/help",            label: "Help Center",    icon: HelpCircle },
+  { href: "/employee/dashboard", label: "Resource Dashboard", icon: LayoutDashboard },
+  { href: "/planway/board",      label: "Sprint Board",   icon: Kanban },
+  { href: "/tasks",              label: "Task Board",     icon: LayoutTemplate },
+  { href: "/students",           label: "My Interns",     icon: GraduationCap },
+  { href: "/projects",           label: "Projects",       icon: FolderOpen },
+  { href: "/leave",              label: "Leave",          icon: CalendarDays },
+  { href: "/calendar",           label: "Calendar",       icon: Calendar },
+  { href: "/notifications",      label: "Notifications",  icon: Bell },
+  { href: "/commands",           label: "Chat Center",    icon: MessageSquare },
+  { href: "/settings",           label: "Settings",       icon: Settings },
+  { href: "/help",               label: "Help Center",    icon: HelpCircle },
 ];
 
 const STUDENT_LINKS = [
   { href: "/intern/dashboard", label: "Dashboard",      icon: LayoutDashboard },
-  { href: "/projects",          label: "My Projects",    icon: FolderOpen },
+  { href: "/projects",          label: "My Sprints",     icon: FolderOpen },
   { href: "/tasks",             label: "My Tasks",       icon: ClipboardCheck },
   { href: "/apply-leave",       label: "Apply Leave",    icon: CalendarDays },
   { href: "/intern/calendar",   label: "Calendar",       icon: Calendar },
@@ -211,20 +212,21 @@ export function Sidebar({ collapsed, setCollapsed, role, chatUnreadCount = 0 }: 
   const currentPath = location.split("?")[0];
   const currentTab = currentPath.startsWith("/planway/")
     ? currentPath.split("/")[2]
-    : new URLSearchParams(window.location.search).get("tab") ?? "active";
+    : new URLSearchParams(window.location.search).get("tab") ?? "board";
   const isActive = (href: string) => {
     const [path, query = ""] = href.split("?");
     if (path === currentPath) return true;
-    if (currentPath === "/planway" && path === "/planway/active") return true;
-    if (path !== "/planway" || !currentPath.startsWith("/planway")) return false;
-
-    const tab = new URLSearchParams(query).get("tab");
-    return tab ? currentTab === tab : true;
+    if (currentPath === "/planway" && (path === "/planway/active" || path === "/planway/board")) return true;
+    if (currentPath.startsWith("/planway") && path.startsWith("/planway")) {
+      const targetTab = path.split("/")[2] || new URLSearchParams(query).get("tab");
+      return targetTab ? currentTab === targetTab || (targetTab === "active" && currentTab === "board") : true;
+    }
+    return false;
   };
 
   const roleLabel =
     role === "intern" ? "Intern" :
-    role === "employee" ? "Employee" :
+    role === "employee" ? "Resource" :
     role === "hr" ? "HR" :
     role === "manager" ? "manager" :
     "Admin";
@@ -318,7 +320,8 @@ export function Sidebar({ collapsed, setCollapsed, role, chatUnreadCount = 0 }: 
               l.href === "/employee/dashboard" && role === "hr" ? "/hr/dashboard" :
               l.href === "/employee/dashboard" && role === "manager" ? "/manager/dashboard" :
               l.href;
-            return <NavLink key={l.label} {...l} href={href} active={isActive(href)} collapsed={collapsed} badgeCount={navBadge(href)} />;
+            const label = l.href === "/employee/dashboard" && role !== "employee" ? "Dashboard" : l.label;
+            return <NavLink key={l.label} {...l} href={href} label={label} active={isActive(href)} collapsed={collapsed} badgeCount={navBadge(href)} />;
           })}
 
           {/* Intern */}

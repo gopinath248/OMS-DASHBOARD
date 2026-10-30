@@ -5,6 +5,7 @@ import {
   replaceAppData,
   type AppData,
 } from "@/data/mockData";
+import { toResourceTerminology } from "@/lib/terminology";
 
 export const APP_DATA_UPDATED_EVENT = "planway-app-data-updated";
 
@@ -22,7 +23,8 @@ export async function apiJson<T>(path: string, init: RequestInit = {}): Promise<
   const payload = await response.json().catch(() => null);
 
   if (!response.ok) {
-    throw new Error(payload?.message ?? payload?.error ?? "Request failed.");
+    const message = payload?.message ?? payload?.error ?? "Request failed.";
+    throw new Error(toResourceTerminology(String(message)));
   }
 
   return payload as T;

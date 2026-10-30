@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Bell, Check, Clock, Search, Trash2, CheckCheck, X } from "lucide-react";
+import { Bell, Clock, Search, CheckCheck, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -19,29 +19,13 @@ import { APP_DATA_UPDATED_EVENT, deleteNotification, markAllNotificationsRead, m
 
 type BaseNotification = typeof initialNotifications[0];
 type Notification = BaseNotification | BoardMoveNotification;
-type FilterTab = "All" | "Unread" | "Approved" | "Pending" | "Rejected";
+type FilterTab = "All" | "Read" | "Unread";
 type PendingDelete = {
   notification: Notification;
   expiresAt: number;
 };
 
-const FILTER_TABS: FilterTab[] = ["All", "Unread", "Approved", "Pending", "Rejected"];
-
-const STATUS_COLORS: Record<string, string> = {
-  Approved: "bg-green-100 text-green-700 border-green-200",
-  Pending:  "bg-yellow-100 text-yellow-700 border-yellow-200",
-  Rejected: "bg-red-100 text-red-700 border-red-200",
-};
-
-function getNotifStatus(notif: Notification): string {
-  if (isBoardMoveNotification(notif)) return "Pending";
-
-  const msg = (notif.message + " " + notif.title).toLowerCase();
-  if (msg.includes("approv") || msg.includes("approved")) return "Approved";
-  if (msg.includes("reject") || msg.includes("rejected")) return "Rejected";
-  if (msg.includes("pending") || msg.includes("assigned") || msg.includes("submitted")) return "Pending";
-  return "Pending";
-}
+const FILTER_TABS: FilterTab[] = ["All", "Read", "Unread"];
 
 function getTimeAgo(time: string): string {
   return time;
@@ -61,11 +45,10 @@ function NotificationItem({ notif, onRead, onDelete, onStatusUpdate, onOpenMoveD
   notif: Notification;
   onRead: (id: string) => void;
   onDelete: (id: string) => void;
-  onStatusUpdate: (id: string, status: "Approved" | "Rejected") => void;
+  onStatusUpdate?: (id: string, status: "Approved" | "Rejected") => void;
   onOpenMoveDetails: (notif: BoardMoveNotification) => void;
   onOpenTask: (taskId: string) => void;
 }) {
-  const status = getNotifStatus(notif);
   const taskId = getTaskNotificationId(notif);
 
   return (
@@ -98,33 +81,13 @@ function NotificationItem({ notif, onRead, onDelete, onStatusUpdate, onOpenMoveD
             <span className="text-[11px] text-muted-foreground flex items-center gap-1 whitespace-nowrap">
               <Clock size={10} /> {getTimeAgo(notif.time)}
             </span>
-            <Badge variant="outline" className={`text-[10px] h-5 px-2 font-semibold ${STATUS_COLORS[status] ?? "bg-muted text-muted-foreground"}`}>
-              {status}
+            <Badge variant="outline" className={`text-[10px] h-5 px-2 font-semibold ${notif.read ? "bg-muted text-muted-foreground" : "bg-primary/10 text-primary border-primary/20"}`}>
+              {notif.read ? "Read" : "Unread"}
             </Badge>
           </div>
         </div>
         <div className="mt-2 flex items-center gap-2">
           <Badge variant="outline" className="text-[10px] font-normal h-5 px-2">{notif.category}</Badge>
-          {status === "Pending" && !isBoardMoveNotification(notif) && (
-            <>
-              <Button
-                size="sm"
-                variant="outline"
-                className="h-6 px-2 text-[10px]"
-                onClick={e => { e.stopPropagation(); onStatusUpdate(notif.id, "Approved"); }}
-              >
-                Approve
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                className="h-6 px-2 text-[10px]"
-                onClick={e => { e.stopPropagation(); onStatusUpdate(notif.id, "Rejected"); }}
-              >
-                Reject
-              </Button>
-            </>
-          )}
         </div>
       </div>
 
@@ -242,15 +205,6 @@ export default function Notifications() {
     const updated = updateBoardMoveComment(selectedMove.movementId, moveComment.trim());
     if (updated) setSelectedMove(updated);
   };
-  const updateStatus = (id: string, status: "Approved" | "Rejected") => {
-    setNotifs(prev => prev.map(n => n.id === id ? {
-      ...n,
-      read: false,
-      title: `${status}: ${n.title.replace(/^(Approved|Rejected):\s*/, "")}`,
-      message: `Status changed to ${status}. ${n.message.replace(/^Status changed to (Approved|Rejected)\.\s*/, "")}`,
-    } : n));
-  };
-
   const unreadCount = notifs.filter(n => !n.read).length;
 
   const filtered = notifs.filter(n => {
@@ -259,14 +213,16 @@ export default function Notifications() {
       n.message.toLowerCase().includes(search.toLowerCase());
     if (!matchesSearch) return false;
     if (activeFilter === "All") return true;
+    if (activeFilter === "Read") return n.read;
     if (activeFilter === "Unread") return !n.read;
-    return getNotifStatus(n) === activeFilter;
+    return true;
   });
 
   const getTabCount = (tab: FilterTab): number => {
-    if (tab === "All") return notifs.filter(n => !n.read).length;
+    if (tab === "All") return notifs.length;
+    if (tab === "Read") return notifs.filter(n => n.read).length;
     if (tab === "Unread") return notifs.filter(n => !n.read).length;
-    return notifs.filter(n => getNotifStatus(n) === tab).length;
+    return 0;
   };
 
   return (
@@ -343,7 +299,6 @@ export default function Notifications() {
                 notif={notif}
                 onRead={markRead}
                 onDelete={deleteNotif}
-                onStatusUpdate={updateStatus}
                 onOpenMoveDetails={setSelectedMove}
                 onOpenTask={taskId => navigate(`/tasks?taskId=${encodeURIComponent(taskId)}`)}
               />

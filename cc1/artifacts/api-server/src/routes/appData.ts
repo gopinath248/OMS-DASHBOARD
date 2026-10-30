@@ -1,6 +1,7 @@
 import { Router, type IRouter } from "express";
 import { pool } from "@workspace/db";
 import { requireAuth } from "../middlewares/auth";
+import { resourceCodeFromId } from "../lib/resource-id";
 
 const router: IRouter = Router();
 
@@ -71,7 +72,7 @@ router.get("/app-data", requireAuth, async (req, res): Promise<void> => {
       projectDocuments,
     ] = await Promise.all([
       rows(`
-        SELECT e.employee_code, e.user_id, e.designation, e.phone, e.bio, e.status, e.created_at,
+        SELECT e.employee_code, e.resource_id, e.user_id, e.designation, e.phone, e.bio, e.status, e.created_at,
                u.full_name, u.email, u.role, u.avatar_url, d.name AS department_name
         FROM employees e
         JOIN users u ON u.user_id = e.user_id
@@ -235,6 +236,8 @@ router.get("/app-data", requireAuth, async (req, res): Promise<void> => {
 
       return {
         id: employeeCode,
+        resourceId: asString(employee.resource_id),
+        resourceCode: resourceCodeFromId(asString(employee.resource_id)),
         name: asString(employee.full_name),
         designation: asString(employee.designation),
         role: displayRole(employee.role),
@@ -257,6 +260,7 @@ router.get("/app-data", requireAuth, async (req, res): Promise<void> => {
       createdByUserId: asString(task.created_by),
       projectId: asString(task.project_id),
       projectName: asString(task.project_name),
+      sprintId: task.sprint_id === null || task.sprint_id === undefined ? null : asString(task.sprint_id),
       priority: asString(task.priority, "Medium"),
       dueDate: asDateString(task.due_at),
       status: asString(task.status, "To Do"),
@@ -268,10 +272,14 @@ router.get("/app-data", requireAuth, async (req, res): Promise<void> => {
       const numericDuration = Number(rawDuration);
       const startDate = new Date(asString(leave.start_date));
       const endDate = new Date(asString(leave.end_date));
+      const halfDayPeriod = asString(leave.half_day_period);
+      const selectedFullDay = halfDayPeriod.trim().toLowerCase() === "full day";
       const fallbackDuration = Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime())
         ? 0
         : Math.max(1, Math.round((endDate.getTime() - startDate.getTime()) / 86_400_000) + 1);
-      const duration = Number.isFinite(numericDuration) && numericDuration > 0 ? numericDuration : fallbackDuration;
+      const duration = selectedFullDay && asDateString(leave.start_date) === asDateString(leave.end_date)
+        ? 1
+        : Number.isFinite(numericDuration) && numericDuration > 0 ? numericDuration : fallbackDuration;
 
       return {
         id: String(leave.id),
@@ -289,8 +297,8 @@ router.get("/app-data", requireAuth, async (req, res): Promise<void> => {
         reason: asString(leave.reason),
         status: asString(leave.status, "Pending"),
         duration,
-        halfDay: Boolean(leave.half_day),
-        halfDayPeriod: asString(leave.half_day_period),
+        halfDay: Boolean(leave.half_day) && !selectedFullDay,
+        halfDayPeriod,
         submittedAt: leave.created_at instanceof Date ? leave.created_at.toISOString() : asString(leave.created_at),
         decidedBy: asString(leave.decided_by),
         decidedAt: leave.decided_at instanceof Date ? leave.decided_at.toISOString() : asString(leave.decided_at),

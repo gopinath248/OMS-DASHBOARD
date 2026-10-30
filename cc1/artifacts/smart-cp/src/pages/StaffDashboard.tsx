@@ -20,9 +20,10 @@ import { Link } from "wouter";
 import { useToast } from "@/hooks/use-toast";
 import { motion } from "framer-motion";
 import { getAuthSession } from "@/lib/auth";
-import { apiJson } from "@/lib/api";
+import { APP_DATA_UPDATED_EVENT, apiJson } from "@/lib/api";
 
 type LeaveStatus = "Pending" | "Approved" | "Rejected";
+type LeaveDuration = "" | "full" | "half";
 type StaffNotification = typeof notifications[number];
 
 interface StaffLeave {
@@ -86,14 +87,59 @@ export default function StaffDashboard() {
   const [historyFilter, setHistoryFilter] = useState<"All" | LeaveStatus>("All");
 
   const [leaveForm, setLeaveForm] = useState({
-    type: "", fromDate: "", toDate: "", reason: "",
+    type: "", fromDate: "", toDate: "", leaveDuration: "" as LeaveDuration, reason: "",
   });
   const pendingLeaves = leaveList.filter(l => l.status === "Pending");
+  const isSameLeaveDate = !!leaveForm.fromDate && !!leaveForm.toDate && leaveForm.fromDate === leaveForm.toDate;
 
   const calcDays = (from: string, to: string) => {
     if (!from || !to) return 0;
+    if (from === to) {
+      if (leaveForm.leaveDuration === "full") return 1;
+      if (leaveForm.leaveDuration === "half") return 0.5;
+      return 0;
+    }
     const diff = new Date(to).getTime() - new Date(from).getTime();
     return Math.max(1, Math.round(diff / (1000 * 60 * 60 * 24)) + 1);
+  };
+
+  const [leaveBalance, setLeaveBalance] = useState<{
+    totalEntitlement: number;
+    availedDays: number;
+    pendingDays: number;
+    availableBalance: number;
+  }>({ totalEntitlement: 24, availedDays: 0, pendingDays: 0, availableBalance: 24 });
+  const [attendanceSummary, setAttendanceSummary] = useState({
+    present: 18,
+    absent: 2,
+    rate: 90,
+    onTime: 16,
+    late: 2,
+    halfDay: 1,
+  });
+  const [onDutyForm, setOnDutyForm] = useState({ date: "", reason: "" });
+  const [submittingOnDuty, setSubmittingOnDuty] = useState(false);
+  const [holidays, setHolidays] = useState<Array<{ id: number; name: string; holidayDate: string; holidayType: string }>>([]);
+
+  const loadDashboardData = async () => {
+    try {
+      const [balRes, attRes, holRes] = await Promise.allSettled([
+        apiJson<{ balance: { totalEntitlement: number; availedDays: number; pendingDays: number; availableBalance: number } }>("/leave-requests/balance"),
+        apiJson<{ summary: { present: number; absent: number; rate: number; onTime: number; late: number; halfDay: number } }>("/attendance/summary"),
+        apiJson<{ holidays: Array<{ id: number; name: string; holidayDate: string; holidayType: string }> }>("/holidays"),
+      ]);
+      if (balRes.status === "fulfilled" && balRes.value?.balance) {
+        setLeaveBalance(balRes.value.balance);
+      }
+      if (attRes.status === "fulfilled" && attRes.value?.summary) {
+        setAttendanceSummary(attRes.value.summary);
+      }
+      if (holRes.status === "fulfilled" && holRes.value?.holidays) {
+        setHolidays(holRes.value.holidays);
+      }
+    } catch {
+      // Keep defaults
+    }
   };
 
   const loadMyLeaves = async () => {
@@ -114,34 +160,17 @@ export default function StaffDashboard() {
 
   useEffect(() => {
     loadMyLeaves();
+    loadDashboardData();
   }, []);
 
   useEffect(() => {
-    const session = getAuthSession();
-    if (!session) return;
-
-    const source = new EventSource(`/api/chat/events?token=${encodeURIComponent(session.token)}`);
-    const update = (event: Event) => {
-      const payload = JSON.parse((event as MessageEvent).data) as { leave?: LeaveRequest };
-      if (!payload.leave || payload.leave.userId !== currentEmployeeId) return;
-      const mapped = mapLeaveRequest(payload.leave);
-      setLeaveList(prev => {
-        const exists = prev.some(item => item.id === mapped.id);
-        return exists
-          ? prev.map(item => item.id === mapped.id ? mapped : item)
-          : [mapped, ...prev];
-      });
-    };
-
-    source.addEventListener("leave_request_created", update);
-    source.addEventListener("leave_request_approved", update);
-    source.addEventListener("leave_request_rejected", update);
-    source.onerror = () => {
+    const handleRefresh = () => {
       loadMyLeaves();
+      loadDashboardData();
     };
-
-    return () => source.close();
-  }, [currentEmployeeId]);
+    window.addEventListener(APP_DATA_UPDATED_EVENT, handleRefresh);
+    return () => window.removeEventListener(APP_DATA_UPDATED_EVENT, handleRefresh);
+  }, []);
 
   const handleApplyLeave = async () => {
     if (!leaveForm.type || !leaveForm.fromDate || !leaveForm.toDate || !leaveForm.reason.trim()) {
@@ -152,6 +181,10 @@ export default function StaffDashboard() {
       toast({ title: "To date must be after from date.", variant: "destructive" });
       return;
     }
+    if (leaveForm.fromDate === leaveForm.toDate && !leaveForm.leaveDuration) {
+      toast({ title: "Select leave duration.", description: "Choose Full Day or Half Day for a single-date leave request.", variant: "destructive" });
+      return;
+    }
     if (leaveForm.reason.trim().length < 15) {
       toast({ title: "Reason must be at least 15 characters.", variant: "destructive" });
       return;
@@ -159,18 +192,25 @@ export default function StaffDashboard() {
 
     setSubmittingLeave(true);
     try {
+      const duration = calcDays(leaveForm.fromDate, leaveForm.toDate);
+      const halfDay = isSameLeaveDate && leaveForm.leaveDuration === "half";
       const payload = await apiJson<{ leaveRequest: LeaveRequest }>("/leave-requests", {
         method: "POST",
         body: JSON.stringify({
           type: leaveForm.type,
           startDate: leaveForm.fromDate,
           endDate: leaveForm.toDate,
+          halfDay,
+          halfDayPeriod: isSameLeaveDate ? (halfDay ? "Half Day" : "Full Day") : "",
+          duration,
+          leaveDays: duration,
           reason: leaveForm.reason.trim(),
         }),
       });
       setLeaveList(prev => [mapLeaveRequest(payload.leaveRequest), ...prev]);
-      setLeaveForm({ type: "", fromDate: "", toDate: "", reason: "" });
+      setLeaveForm({ type: "", fromDate: "", toDate: "", leaveDuration: "", reason: "" });
       setLeaveTab("history");
+      loadDashboardData();
       toast({ title: "Leave Applied", description: `Your ${leaveForm.type} leave request has been submitted.` });
     } catch (error) {
       toast({
@@ -187,9 +227,10 @@ export default function StaffDashboard() {
     historyFilter === "All" || l.status === historyFilter
   );
 
-  const totalDays = 20;
-  const usedDays = leaveList.filter(l => l.status === "Approved").reduce((s, l) => s + l.days, 0);
-  const remainingDays = totalDays - usedDays;
+  const totalDays = leaveBalance.totalEntitlement;
+  const availedDays = leaveBalance.availedDays;
+  const pendingDays = leaveBalance.pendingDays;
+  const remainingDays = leaveBalance.availableBalance;
 
   const usedByType = LEAVE_TYPES.reduce<Record<string, number>>((acc, t) => {
     acc[t] = leaveList.filter(l => l.status === "Approved" && l.type === t).reduce((s, l) => s + l.days, 0);
@@ -217,10 +258,35 @@ export default function StaffDashboard() {
       .catch(error => console.error("Unable to persist notification read state.", error));
   };
 
+  const submitOnDuty = async () => {
+    if (!onDutyForm.date || onDutyForm.reason.trim().length < 10) {
+      toast({ title: "On-duty details required", description: "Select a date and enter a reason of at least 10 characters.", variant: "destructive" });
+      return;
+    }
+    setSubmittingOnDuty(true);
+    try {
+      await apiJson<{ record: unknown }>("/attendance/on-duty", {
+        method: "POST",
+        body: JSON.stringify({ date: onDutyForm.date, reason: onDutyForm.reason.trim() }),
+      });
+      setOnDutyForm({ date: "", reason: "" });
+      loadDashboardData();
+      toast({ title: "On Duty Request Submitted", description: "Your attendance request has been saved for review." });
+    } catch (error) {
+      toast({
+        title: "Unable to Submit On Duty",
+        description: error instanceof Error ? error.message : "Please try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setSubmittingOnDuty(false);
+    }
+  };
+
   return (
     <div className="space-y-6 pb-8">
       <div>
-        <h1 className="text-3xl font-bold tracking-tight">Employee Dashboard</h1>
+        <h1 className="text-3xl font-bold tracking-tight">Resource Dashboard</h1>
       </div>
 
       {/* KPIs */}
@@ -228,7 +294,7 @@ export default function StaffDashboard() {
         {[
           { title: "My Interns",     value: myInterns.length,     icon: Users,        color: "text-blue-500",   bg: "bg-blue-100" },
           { title: "Active Tasks",   value: pendingTasks.length,  icon: ClipboardCheck,color: "text-indigo-500", bg: "bg-indigo-100" },
-          { title: "My Projects",    value: myProjects.length,    icon: FolderOpen,   color: "text-violet-600", bg: "bg-violet-100" },
+          { title: "My Sprints",     value: myProjects.length,    icon: FolderOpen,   color: "text-violet-600", bg: "bg-violet-100" },
           { title: "Leave Requests", value: pendingLeaves.length, icon: Clock,        color: "text-red-500",    bg: "bg-red-100" },
         ].map((kpi, i) => (
           <Card key={i}>
@@ -304,15 +370,15 @@ export default function StaffDashboard() {
         </Card>
       </div>
 
-      {/* Attendance Summary + Upcoming Tasks */}
+      {/* Attendance Summary + Upcoming Holidays */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card>
           <CardHeader><CardTitle className="flex items-center gap-2"><Activity size={18} /> Attendance Summary</CardTitle></CardHeader>
           <CardContent className="space-y-4">
             {[
-              { label: "Days Present (June)", value: 18, total: 20, color: "bg-green-500" },
-              { label: "Days Absent", value: 2, total: 20, color: "bg-red-400" },
-              { label: "Attendance Rate", value: 90, total: 100, color: "bg-blue-500" },
+              { label: "Days Present", value: attendanceSummary.present, total: attendanceSummary.present + attendanceSummary.absent || 20, color: "bg-green-500" },
+              { label: "Days Absent", value: attendanceSummary.absent, total: attendanceSummary.present + attendanceSummary.absent || 20, color: "bg-red-400" },
+              { label: "Attendance Rate", value: attendanceSummary.rate, total: 100, color: "bg-blue-500" },
             ].map((item, i) => (
               <div key={i} className="space-y-1">
                 <div className="flex justify-between text-sm">
@@ -322,16 +388,15 @@ export default function StaffDashboard() {
                 <div className="h-2 bg-muted rounded-full overflow-hidden">
                   <div
                     className={`h-full rounded-full ${item.color}`}
-                    style={{ width: `${(item.value / item.total) * 100}%` }}
+                    style={{ width: `${Math.min(100, (item.value / item.total) * 100)}%` }}
                   />
                 </div>
               </div>
             ))}
-            <div className="grid grid-cols-3 gap-2 pt-2">
+            <div className="grid grid-cols-2 gap-2 pt-2">
               {[
-                { label: "On Time", value: "16", color: "text-green-600 bg-green-50" },
-                { label: "Late", value: "2", color: "text-orange-600 bg-orange-50" },
-                { label: "Half Day", value: "1", color: "text-blue-600 bg-blue-50" },
+                { label: "No of OnTime", value: String(attendanceSummary.onTime), color: "text-green-600 bg-green-50" },
+                { label: "Late", value: String(attendanceSummary.late), color: "text-orange-600 bg-orange-50" },
               ].map((s, i) => (
                 <div key={i} className={`text-center p-2 rounded-lg ${s.color}`}>
                   <p className="text-lg font-bold">{s.value}</p>
@@ -339,32 +404,45 @@ export default function StaffDashboard() {
                 </div>
               ))}
             </div>
+            <div className="rounded-lg border bg-muted/20 p-3 space-y-3">
+              <div className="flex items-center gap-2 text-sm font-semibold"><Briefcase size={15} /> On Duty Request</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Input
+                  type="date"
+                  value={onDutyForm.date}
+                  onChange={event => setOnDutyForm(prev => ({ ...prev, date: event.target.value }))}
+                />
+                <Input
+                  placeholder="Reason"
+                  value={onDutyForm.reason}
+                  onChange={event => setOnDutyForm(prev => ({ ...prev, reason: event.target.value }))}
+                />
+              </div>
+              <Button size="sm" type="button" onClick={submitOnDuty} disabled={submittingOnDuty}>
+                {submittingOnDuty ? "Submitting..." : "Submit On Duty"}
+              </Button>
+            </div>
           </CardContent>
         </Card>
 
         <Card>
-          <CardHeader><CardTitle className="flex items-center gap-2"><Briefcase size={18} /> Upcoming Tasks</CardTitle></CardHeader>
+          <CardHeader><CardTitle className="flex items-center gap-2"><CalendarDays size={18} /> Upcoming Holidays</CardTitle></CardHeader>
           <CardContent className="space-y-3">
-            {upcomingTasks.map(task => (
-              <div key={task.id} className="flex items-center justify-between p-3 border rounded-lg hover:bg-muted/30 transition-colors">
-                <div className="flex-1 min-w-0">
-                  <p className="font-medium text-sm truncate">{task.title}</p>
-                  <p className="text-xs text-muted-foreground mt-0.5">By {task.assignedTo}</p>
+            {holidays.length === 0 ? (
+              <p className="text-sm text-muted-foreground py-4 text-center">No upcoming holidays scheduled.</p>
+            ) : (
+              holidays.slice(0, 5).map(h => (
+                <div key={h.id} className="flex items-center justify-between p-3 border rounded-lg hover:bg-muted/30 transition-colors">
+                  <div className="flex-1 min-w-0">
+                    <p className="font-medium text-sm truncate">{h.name}</p>
+                    <p className="text-xs text-muted-foreground mt-0.5">{h.holidayType || "Government / Public Holiday"}</p>
+                  </div>
+                  <Badge variant="outline" className="text-xs bg-muted/40">
+                    {h.holidayDate}
+                  </Badge>
                 </div>
-                <div className="flex flex-col items-end gap-1 ml-3 shrink-0">
-                  <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${
-                    task.priority === "Critical" ? "bg-red-100 text-red-700" :
-                    task.priority === "High" ? "bg-orange-100 text-orange-700" :
-                    "bg-blue-100 text-blue-700"
-                  }`}>
-                    {task.priority}
-                  </span>
-                  <span className="text-xs text-muted-foreground">
-                    {new Date(task.dueDate).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
-                  </span>
-                </div>
-              </div>
-            ))}
+              ))
+            )}
           </CardContent>
         </Card>
       </div>
@@ -416,13 +494,54 @@ export default function StaffDashboard() {
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-1.5">
                   <Label>From Date <span className="text-destructive">*</span></Label>
-                  <Input type="date" value={leaveForm.fromDate} onChange={e => setLeaveForm(f => ({ ...f, fromDate: e.target.value }))} />
+                  <Input
+                    type="date"
+                    value={leaveForm.fromDate}
+                    onChange={e => {
+                      const fromDate = e.target.value;
+                      setLeaveForm(f => {
+                        const sameDate = fromDate && f.toDate && fromDate === f.toDate;
+                        return { ...f, fromDate, ...(sameDate ? {} : { leaveDuration: "" as LeaveDuration }) };
+                      });
+                    }}
+                  />
                 </div>
                 <div className="space-y-1.5">
                   <Label>To Date <span className="text-destructive">*</span></Label>
-                  <Input type="date" value={leaveForm.toDate} onChange={e => setLeaveForm(f => ({ ...f, toDate: e.target.value }))} />
+                  <Input
+                    type="date"
+                    value={leaveForm.toDate}
+                    onChange={e => {
+                      const toDate = e.target.value;
+                      setLeaveForm(f => {
+                        const sameDate = f.fromDate && toDate && f.fromDate === toDate;
+                        return { ...f, toDate, ...(sameDate ? {} : { leaveDuration: "" as LeaveDuration }) };
+                      });
+                    }}
+                  />
                 </div>
               </div>
+              {isSameLeaveDate && (
+                <div className="space-y-2">
+                  <Label>Leave Duration <span className="text-destructive">*</span></Label>
+                  <div className="flex flex-wrap gap-4 rounded-lg border bg-muted/20 px-4 py-3">
+                    {[
+                      { label: "Full Day", value: "full" as LeaveDuration },
+                      { label: "Half Day", value: "half" as LeaveDuration },
+                    ].map(option => (
+                      <label key={option.value} className="flex items-center gap-2 text-sm cursor-pointer">
+                        <input
+                          type="radio"
+                          name="staffLeaveDuration"
+                          checked={leaveForm.leaveDuration === option.value}
+                          onChange={() => setLeaveForm(f => ({ ...f, leaveDuration: option.value }))}
+                        />
+                        {option.label}
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
               <div className="space-y-1.5">
                 <Label>Reason <span className="text-destructive">*</span></Label>
                 <Textarea
@@ -436,7 +555,7 @@ export default function StaffDashboard() {
                 <Button onClick={handleApplyLeave} disabled={submittingLeave}>
                   {submittingLeave ? "Submitting..." : "Submit Leave Request"}
                 </Button>
-                <Button variant="outline" onClick={() => setLeaveForm({ type: "", fromDate: "", toDate: "", reason: "" })}>
+                <Button variant="outline" onClick={() => setLeaveForm({ type: "", fromDate: "", toDate: "", leaveDuration: "", reason: "" })}>
                   Clear
                 </Button>
               </div>
@@ -514,11 +633,12 @@ export default function StaffDashboard() {
 
           {leaveTab === "balance" && (
             <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="space-y-5">
-              <div className="grid grid-cols-3 gap-4">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                 {[
-                  { label: "Total Leave", value: totalDays, color: "bg-blue-500", text: "text-blue-600", bg: "bg-blue-50" },
-                  { label: "Used", value: usedDays, color: "bg-orange-500", text: "text-orange-600", bg: "bg-orange-50" },
-                  { label: "Remaining", value: remainingDays, color: "bg-green-500", text: "text-green-600", bg: "bg-green-50" },
+                  { label: "Entitlement", value: totalDays, color: "bg-blue-500", text: "text-blue-600", bg: "bg-blue-50" },
+                  { label: "Availed", value: availedDays, color: "bg-orange-500", text: "text-orange-600", bg: "bg-orange-50" },
+                  { label: "Pending", value: pendingDays, color: "bg-amber-500", text: "text-amber-600", bg: "bg-amber-50" },
+                  { label: "Balance", value: remainingDays, color: "bg-green-500", text: "text-green-600", bg: "bg-green-50" },
                 ].map((s, i) => (
                   <div key={i} className={`text-center p-4 rounded-xl ${s.bg}`}>
                     <p className={`text-3xl font-bold ${s.text}`}>{s.value}</p>
@@ -530,10 +650,10 @@ export default function StaffDashboard() {
 
               <div className="space-y-1">
                 <div className="flex justify-between text-xs text-muted-foreground mb-1">
-                  <span>Used / Total</span>
-                  <span>{usedDays} / {totalDays} days</span>
+                  <span>Availed / Total Entitlement</span>
+                  <span>{availedDays} / {totalDays} days</span>
                 </div>
-                <Progress value={(usedDays / totalDays) * 100} className="h-2.5" />
+                <Progress value={totalDays > 0 ? (availedDays / totalDays) * 100 : 0} className="h-2.5" />
               </div>
 
               <div className="space-y-3">
@@ -544,7 +664,7 @@ export default function StaffDashboard() {
                     <div key={type} className="space-y-1">
                       <div className="flex justify-between text-sm">
                         <span className="font-medium">{type} Leave</span>
-                        <span className="text-muted-foreground">{used} / {quota} days used</span>
+                        <span className="text-muted-foreground">{used} / {quota} days availed</span>
                       </div>
                       <Progress value={(used / quota) * 100} className="h-1.5" />
                     </div>

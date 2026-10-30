@@ -38,7 +38,7 @@ export default function CredentialManagement() {
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3 text-sm text-muted-foreground">
-            <p>Create employee, intern, HR, and manager login records through backend user-management APIs or the secure database bootstrap process.</p>
+            <p>Create resource, intern, HR, and manager login records through backend user-management APIs or the secure database bootstrap process.</p>
             <p>The frontend only authenticates through `/api/auth/login` and never exposes password hashes or temporary credentials.</p>
           </CardContent>
         </Card>

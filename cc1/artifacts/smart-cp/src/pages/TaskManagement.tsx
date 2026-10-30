@@ -1,11 +1,11 @@
-import { useState, useRef, useEffect, type DragEvent } from "react";
+import { useState, useRef, useEffect, useCallback, type DragEvent } from "react";
 import {
   Plus, Search, LayoutGrid, List, AlertCircle, MoreHorizontal,
   UserPlus, Edit3, MoveRight, Copy, Archive, Trash2, ExternalLink,
   GitBranch, Link2, ArrowUpCircle, Eye, Paperclip, Tag,
   Filter, X, MessageSquare, Clock, Zap,
   CheckCircle2, Loader2, FlaskConical, Bug, Layers3,
-  Calendar,
+  Calendar, FolderKanban,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -25,15 +25,46 @@ import {
 } from "@/components/ui/table";
 import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
-import { tasks as initialTasks, staff, students } from "@/data/mockData";
+import { staff, students } from "@/data/mockData";
 import { motion, AnimatePresence } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
 import { getAuthSession } from "@/lib/auth";
 import { APP_DATA_UPDATED_EVENT, apiJson, refreshAppData } from "@/lib/api";
+import { ticketPointsForPriority } from "@/lib/taskPoints";
 
 /* ─── Types ──────────────────────────────────────────────── */
-type Task = typeof initialTasks[0] & {
+type WorkItemType = "TICKET" | "REQUEST" | "BUG" | "TASK";
+interface ProjectOption {
+  id: string;
+  name: string;
+  status?: string;
+}
+type Task = {
+  id: string;
+  itemId: string;
+  workItemType: WorkItemType;
+  title: string;
+  description: string;
+  assignedTo: string;
+  assignedToUserId?: string;
+  createdByUserId?: string;
+  createdBy?: string;
+  projectId: string;
+  projectName: string;
+  sprintId?: string | null;
+  priority: string;
+  dueDate: string;
+  startDate?: string;
+  status: string;
+  severity?: string;
+  stepsToReproduce?: string;
+  expectedResult?: string;
+  actualResult?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  version?: string;
+  attachments: number;
   storyPoints?: number;
   ticketType?: "Bug" | "Story" | "Epic" | "Task" | "Service";
   labels?: string[];
@@ -51,11 +82,11 @@ const PRIORITY_CONFIG: Record<string, { cls: string; dot: string }> = {
 };
 
 const TICKET_TYPE_CONFIG = {
-  Bug:     { icon: Bug,        cls: "bg-red-100 text-red-700" },
-  Story:   { icon: Layers3,    cls: "bg-blue-100 text-blue-700" },
-  Epic:    { icon: Zap,        cls: "bg-purple-100 text-purple-700" },
-  Task:    { icon: CheckCircle2,cls: "bg-green-100 text-green-700" },
-  Service: { icon: FlaskConical,cls: "bg-teal-100 text-teal-700" },
+  Bug:     { label: "Bug",    icon: Bug,         cls: "bg-red-100 text-red-700" },
+  Story:   { label: "Ticket", icon: Layers3,     cls: "bg-blue-100 text-blue-700" },
+  Epic:    { label: "Epic",   icon: Zap,         cls: "bg-purple-100 text-purple-700" },
+  Task:    { label: "Task",   icon: CheckCircle2,cls: "bg-green-100 text-green-700" },
+  Service: { label: "Service",icon: FlaskConical,cls: "bg-teal-100 text-teal-700" },
 };
 
 const JIRA_COLUMNS = [
@@ -69,6 +100,18 @@ const JIRA_COLUMNS = [
 const INTERN_COLUMN_IDS = new Set(["To Do", "In Progress", "Review", "Done"]);
 const COLUMN_ORDER = Object.fromEntries(JIRA_COLUMNS.map((col, index) => [col.id, index]));
 const PRIORITY_ORDER: Record<string, number> = { Critical: 0, High: 1, Medium: 2, Low: 3 };
+const WORK_ITEM_LABELS: Record<WorkItemType, string> = {
+  TICKET: "Tickets",
+  REQUEST: "Requests",
+  BUG: "Bugs",
+  TASK: "Tasks",
+};
+const WORK_ITEM_STATUSES: Record<WorkItemType, string[]> = {
+  TICKET: ["Open", "In Progress", "Resolved", "Closed"],
+  REQUEST: ["Submitted", "Approved", "Fulfilled", "Rejected", "Closed"],
+  BUG: ["New", "In Progress", "Fixed", "Retested", "Reopened", "Closed"],
+  TASK: ["To Do", "In Progress", "Testing", "Review", "Blocked", "Done", "Completed"],
+};
 
 /* ─── Helpers ────────────────────────────────────────────── */
 function normalizeToColumn(status: string): string {
@@ -85,24 +128,6 @@ function getInternBoardColumn(column?: string) {
   return column ?? "To Do";
 }
 
-function deriveTicketType(t: { title: string; description: string }): Task["ticketType"] {
-  const text = (t.title + " " + t.description).toLowerCase();
-  if (text.includes("bug") || text.includes("fix") || text.includes("crash") || text.includes("error")) return "Bug";
-  if (text.includes("epic") || text.includes("system") || text.includes("platform"))                    return "Epic";
-  if (text.includes("service") || text.includes("api") || text.includes("endpoint"))                    return "Service";
-  if (text.includes("dashboard") || text.includes("feature") || text.includes("integration"))           return "Story";
-  return "Task";
-}
-
-function sp(priority: string) {
-  return ({ Critical: 8, High: 5, Medium: 3, Low: 1 } as Record<string, number>)[priority] ?? 3;
-}
-
-function ticketId(id: string, type: string) {
-  const m = ({ Bug: "BUG", Story: "IPM", Epic: "EPIC", Task: "TSK", Service: "SR" } as Record<string, string>)[type] ?? "TSK";
-  return `CC26${m}-${id.replace(/\D/g, "").padStart(3, "0")}`;
-}
-
 function sortTasks(a: Task, b: Task) {
   const col = (COLUMN_ORDER[a.column ?? "To Do"] ?? 0) - (COLUMN_ORDER[b.column ?? "To Do"] ?? 0);
   if (col !== 0) return col;
@@ -113,38 +138,45 @@ function sortTasks(a: Task, b: Task) {
   const due = new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime();
   if (due !== 0) return due;
 
-  return ticketId(a.id, a.ticketType ?? "Task").localeCompare(ticketId(b.id, b.ticketType ?? "Task"));
+  return a.itemId.localeCompare(b.itemId);
 }
 
-const COLUMN_OVERRIDES: Record<string, string> = {
-  TSK001: "In Progress", TSK002: "In Progress", TSK003: "Testing",
-  TSK004: "Review",      TSK005: "Done",        TSK006: "In Progress",
-  TSK007: "To Do",       TSK008: "Blocked",     TSK009: "In Progress",
-  TSK010: "Testing",     TSK011: "To Do",       TSK012: "Review",
-  TSK013: "Done",        TSK014: "In Progress", TSK015: "To Do",
-  TSK016: "Blocked",     TSK017: "Testing",     TSK018: "To Do", TSK019: "In Progress",
-};
-
-function enrich(t: typeof initialTasks[0], colOverride?: string): Task {
-  const type = deriveTicketType(t);
+function enrich(t: Task, colOverride?: string): Task {
+  const type = t.workItemType === "BUG" ? "Bug"
+    : t.workItemType === "REQUEST" ? "Service"
+      : t.workItemType === "TICKET" ? "Story" : "Task";
   return {
     ...t,
     ticketType: type,
-    storyPoints: sp(t.priority),
-    comments: Math.floor(Math.random() * 8),
-    progress: t.status === "Completed" ? 100 : t.status === "In Progress" ? Math.floor(Math.random() * 55) + 15 : 0,
+    storyPoints: ticketPointsForPriority(t.priority),
+    comments: 0,
+    progress: ["Done", "Completed", "Closed", "Resolved", "Fulfilled", "Fixed", "Retested"].includes(t.status)
+      ? 100
+      : t.status === "In Progress" ? 50 : 0,
     labels: [],
-    column: normalizeToColumn(colOverride ?? t.status),
+    column: t.workItemType === "TASK"
+      ? normalizeToColumn(colOverride ?? t.status)
+      : colOverride ?? t.status,
   };
 }
 
-function buildTaskList() {
-  return initialTasks.map(t => enrich(t, COLUMN_OVERRIDES[t.id]));
-}
-
-function upsertTask(tasks: Task[], task: typeof initialTasks[0]) {
+function upsertTask(tasks: Task[], task: Task) {
   const enrichedTask = enrich(task, task.status);
   return [enrichedTask, ...tasks.filter(existing => existing.id !== task.id)];
+}
+
+function columnsForWorkItem(type: WorkItemType) {
+  return WORK_ITEM_STATUSES[type].map((id, index) => {
+    const existing = JIRA_COLUMNS.find(column => column.id === id);
+    if (existing) return existing;
+    const colors = [
+      { topColor: "border-t-slate-400", headerBg: "bg-slate-50", badge: "bg-slate-200 text-slate-700" },
+      { topColor: "border-t-blue-500", headerBg: "bg-blue-50/60", badge: "bg-blue-200 text-blue-700" },
+      { topColor: "border-t-green-500", headerBg: "bg-green-50/60", badge: "bg-green-200 text-green-700" },
+      { topColor: "border-t-red-500", headerBg: "bg-red-50/60", badge: "bg-red-200 text-red-700" },
+    ][index % 4];
+    return { id, label: id, icon: CheckCircle2, ...colors };
+  });
 }
 
 /* ─── Action Dropdown ────────────────────────────────────── */
@@ -224,14 +256,27 @@ function EditDialog({ task, open, onClose, onSave }: {
   task: Task | null; open: boolean; onClose: () => void;
   onSave: (updated: Partial<Task>) => void;
 }) {
-  const [form, setForm] = useState({ title: "", description: "", priority: "Medium", dueDate: "" });
+  const [form, setForm] = useState({
+    title: "", description: "", priority: "Medium", startDate: "", dueDate: "",
+    severity: "Medium", stepsToReproduce: "", expectedResult: "", actualResult: "",
+  });
   useEffect(() => {
-    if (task) setForm({ title: task.title, description: task.description, priority: task.priority, dueDate: task.dueDate });
+    if (task) setForm({
+      title: task.title,
+      description: task.description,
+      priority: task.priority,
+      startDate: task.startDate ?? "",
+      dueDate: task.dueDate,
+      severity: task.severity || "Medium",
+      stepsToReproduce: task.stepsToReproduce || "",
+      expectedResult: task.expectedResult || "",
+      actualResult: task.actualResult || "",
+    });
   }, [task]);
   return (
     <Dialog open={open} onOpenChange={onClose}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader><DialogTitle>Edit Ticket</DialogTitle></DialogHeader>
+      <DialogContent className="sm:max-w-lg max-h-[85vh] overflow-y-auto">
+        <DialogHeader><DialogTitle>Edit {task ? WORK_ITEM_LABELS[task.workItemType].slice(0, -1) : "Work Item"}</DialogTitle></DialogHeader>
         <div className="space-y-4 py-2">
           <div className="space-y-1.5">
             <Label>Title</Label>
@@ -256,6 +301,35 @@ function EditDialog({ task, open, onClose, onSave }: {
               <Input type="date" value={form.dueDate} onChange={e => setForm(f => ({ ...f, dueDate: e.target.value }))} />
             </div>
           </div>
+          {task?.workItemType === "TASK" && (
+            <div className="space-y-1.5">
+              <Label>Start Date</Label>
+              <Input type="date" value={form.startDate} onChange={e => setForm(f => ({ ...f, startDate: e.target.value }))} />
+            </div>
+          )}
+          {task?.workItemType === "BUG" && (
+            <div className="space-y-3 rounded-lg border p-3">
+              <div className="space-y-1.5">
+                <Label>Severity</Label>
+                <Select value={form.severity} onValueChange={severity => setForm(f => ({ ...f, severity }))}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>{["Low", "Medium", "High", "Critical"].map(severity => <SelectItem key={severity} value={severity}>{severity}</SelectItem>)}</SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Steps to reproduce</Label>
+                <Textarea rows={2} value={form.stepsToReproduce} onChange={e => setForm(f => ({ ...f, stepsToReproduce: e.target.value }))} />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Expected result</Label>
+                <Textarea rows={2} value={form.expectedResult} onChange={e => setForm(f => ({ ...f, expectedResult: e.target.value }))} />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Actual result</Label>
+                <Textarea rows={2} value={form.actualResult} onChange={e => setForm(f => ({ ...f, actualResult: e.target.value }))} />
+              </div>
+            </div>
+          )}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
@@ -285,7 +359,7 @@ function AssignDialog({ task, open, onClose, onSave }: {
             Assign <span className="font-semibold text-foreground">{task?.title}</span> to:
           </p>
           <Select value={assignee} onValueChange={setAssignee}>
-            <SelectTrigger><SelectValue placeholder="Select Employee" /></SelectTrigger>
+            <SelectTrigger><SelectValue placeholder="Select Resource" /></SelectTrigger>
             <SelectContent>
               {activeEmployees.map(employee => <SelectItem key={employee.id} value={employee.name}>{employee.name}</SelectItem>)}
             </SelectContent>
@@ -301,9 +375,10 @@ function AssignDialog({ task, open, onClose, onSave }: {
 }
 
 /* ─── Move Dialog ────────────────────────────────────────── */
-function MoveDialog({ task, open, onClose, onSave }: {
+function MoveDialog({ task, open, onClose, onSave, columns }: {
   task: Task | null; open: boolean; onClose: () => void;
   onSave: (col: string) => void;
+  columns: ReturnType<typeof columnsForWorkItem>;
 }) {
   const [col, setCol] = useState("To Do");
   useEffect(() => { if (task) setCol(task.column ?? "To Do"); }, [task]);
@@ -316,7 +391,7 @@ function MoveDialog({ task, open, onClose, onSave }: {
           <Select value={col} onValueChange={setCol}>
             <SelectTrigger><SelectValue /></SelectTrigger>
             <SelectContent>
-              {JIRA_COLUMNS.map(c => <SelectItem key={c.id} value={c.id}>{c.label}</SelectItem>)}
+              {columns.map(c => <SelectItem key={c.id} value={c.id}>{c.label}</SelectItem>)}
             </SelectContent>
           </Select>
         </div>
@@ -370,9 +445,9 @@ function ViewDetailsDialog({ task, open, onClose }: { task: Task | null; open: b
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-sm">
             <span className={cn("flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded", typeConf.cls)}>
-              <TypeIcon size={10} /> {task.ticketType}
+              <TypeIcon size={10} /> {typeConf.label}
             </span>
-            <span className="font-mono text-muted-foreground">{ticketId(task.id, task.ticketType ?? "Task")}</span>
+            <span className="font-mono text-muted-foreground">{task.itemId}</span>
           </DialogTitle>
         </DialogHeader>
         <div className="space-y-4 py-1">
@@ -382,6 +457,12 @@ function ViewDetailsDialog({ task, open, onClose }: { task: Task | null; open: b
           <div className="grid grid-cols-2 gap-3 text-sm">
             <div><span className="text-muted-foreground text-xs">Assignee</span>
               <p className="font-medium mt-0.5">{task.assignedTo}</p></div>
+            <div><span className="text-muted-foreground text-xs">
+              {task.workItemType === "REQUEST" ? "Requested by" : task.workItemType === "TASK" ? "Created by" : "Reported by"}
+            </span>
+              <p className="font-medium mt-0.5">{task.createdBy || "Unknown"}</p></div>
+            <div><span className="text-muted-foreground text-xs">Project</span>
+              <p className="font-medium mt-0.5">{task.projectId} · {task.projectName}</p></div>
             <div><span className="text-muted-foreground text-xs">Priority</span>
               <div className="mt-0.5">
                 <span className={cn("inline-flex items-center gap-1 text-xs font-bold px-2 py-0.5 rounded-full border", priConf.cls)}>
@@ -391,12 +472,34 @@ function ViewDetailsDialog({ task, open, onClose }: { task: Task | null; open: b
             </div>
             <div><span className="text-muted-foreground text-xs">Status</span>
               <p className="font-medium mt-0.5">{col?.label ?? task.column}</p></div>
-            <div><span className="text-muted-foreground text-xs">Story Points</span>
-              <p className="font-bold mt-0.5">{task.storyPoints}sp</p></div>
+            {task.workItemType === "TASK" && (
+              <div><span className="text-muted-foreground text-xs">Ticket Points</span>
+                <p className="font-bold mt-0.5">{task.storyPoints} TP</p></div>
+            )}
             <div><span className="text-muted-foreground text-xs">Due Date</span>
-              <p className="font-medium mt-0.5">{new Date(task.dueDate).toLocaleDateString("en-GB", { day:"2-digit", month:"short", year:"numeric" })}</p></div>
+              <p className="font-medium mt-0.5">{task.dueDate ? new Date(task.dueDate).toLocaleDateString("en-GB", { day:"2-digit", month:"short", year:"numeric" }) : "Not set"}</p></div>
+            {task.workItemType === "TASK" && task.startDate && (
+              <div><span className="text-muted-foreground text-xs">Start Date</span>
+                <p className="font-medium mt-0.5">{new Date(task.startDate).toLocaleDateString("en-GB", { day:"2-digit", month:"short", year:"numeric" })}</p></div>
+            )}
+            {task.createdAt && (
+              <div><span className="text-muted-foreground text-xs">Created</span>
+                <p className="font-medium mt-0.5">{new Date(task.createdAt).toLocaleString()}</p></div>
+            )}
+            {task.updatedAt && (
+              <div><span className="text-muted-foreground text-xs">Updated</span>
+                <p className="font-medium mt-0.5">{new Date(task.updatedAt).toLocaleString()}</p></div>
+            )}
             <div><span className="text-muted-foreground text-xs">Attachments</span>
               <p className="font-medium mt-0.5">{task.attachments ?? 0}</p></div>
+            {task.workItemType === "BUG" && (
+              <>
+                <div><span className="text-muted-foreground text-xs">Severity</span><p className="font-medium mt-0.5">{task.severity || "Not set"}</p></div>
+                <div><span className="text-muted-foreground text-xs">Steps to reproduce</span><p className="font-medium mt-0.5">{task.stepsToReproduce || "Not set"}</p></div>
+                <div><span className="text-muted-foreground text-xs">Expected result</span><p className="font-medium mt-0.5">{task.expectedResult || "Not set"}</p></div>
+                <div><span className="text-muted-foreground text-xs">Actual result</span><p className="font-medium mt-0.5">{task.actualResult || "Not set"}</p></div>
+              </>
+            )}
           </div>
           {(task.progress ?? 0) > 0 && (
             <div>
@@ -463,7 +566,7 @@ function LinkIssueDialog({ open, onClose }: { open: boolean; onClose: () => void
         <div className="space-y-3 py-1">
           <div className="space-y-1.5">
             <Label>Ticket ID</Label>
-            <Input placeholder="e.g. CC26BUG-003" value={ticketInput} onChange={e => setTicketInput(e.target.value)} />
+            <Input placeholder="e.g. CCG-BUG-YYMM-001" value={ticketInput} onChange={e => setTicketInput(e.target.value)} />
           </div>
         </div>
         <DialogFooter>
@@ -537,10 +640,10 @@ function KanbanCard({
           <div className="flex items-center justify-between gap-1">
             <div className="flex items-center gap-1.5">
               <span className={cn("flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded", typeConf.cls)}>
-                <TypeIcon size={9} />{task.ticketType}
+                <TypeIcon size={9} />{typeConf.label}
               </span>
               <span className="text-[9px] text-muted-foreground font-mono font-semibold">
-                {ticketId(task.id, task.ticketType ?? "Task")}
+                {task.itemId}
               </span>
             </div>
             {showActions && <ActionDropdown onAction={action => onAction(task.id, action)} />}
@@ -564,14 +667,16 @@ function KanbanCard({
             </div>
           )}
 
-          {/* Priority + SP */}
+          {/* Priority + ticket points */}
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className={cn("flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded-full border", priConf.cls)}>
               <span className={cn("w-1.5 h-1.5 rounded-full shrink-0", priConf.dot)} />{task.priority}
             </span>
-            <span className="text-[9px] bg-muted text-muted-foreground px-1.5 py-0.5 rounded-full font-semibold">
-              {task.storyPoints}sp
-            </span>
+            {task.workItemType === "TASK" && (
+              <span className="text-[9px] bg-muted text-muted-foreground px-1.5 py-0.5 rounded-full font-semibold">
+                {task.storyPoints} TP
+              </span>
+            )}
           </div>
 
           {/* Assignee + meta */}
@@ -591,10 +696,12 @@ function KanbanCard({
               {(task.attachments ?? 0) > 0 && (
                 <span className="flex items-center gap-0.5"><Paperclip size={9} />{task.attachments}</span>
               )}
-              <span className="flex items-center gap-0.5">
-                <Calendar size={9} />
-                {new Date(task.dueDate).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
-              </span>
+              {task.dueDate && (
+                <span className="flex items-center gap-0.5">
+                  <Calendar size={9} />
+                  {new Date(task.dueDate).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
+                </span>
+              )}
             </div>
           </div>
         </CardContent>
@@ -612,13 +719,20 @@ export default function TaskManagement() {
   const isAdmin = currentRole === "ADMIN";
   const isEmployee = currentRole === "EMPLOYEE";
   const isIntern = currentRole === "INTERN";
-  const visibleColumns = isIntern ? JIRA_COLUMNS.filter(col => INTERN_COLUMN_IDS.has(col.id)) : JIRA_COLUMNS;
-  const boardGridClass = isIntern ? "grid-cols-4 min-w-[880px]" : "grid-cols-6 min-w-[1320px]";
   const openedTaskIdRef = useRef<string | null>(null);
   const [viewMode, setViewMode]           = useState<"kanban" | "list">("kanban");
   const [searchTerm, setSearchTerm]       = useState("");
   const [filterPriority, setFilterPriority] = useState("all");
   const [filterType, setFilterType]       = useState("all");
+  const [activeWorkItemType, setActiveWorkItemType] = useState<WorkItemType>("TASK");
+  const [creatingWorkItemType, setCreatingWorkItemType] = useState<WorkItemType>("TASK");
+  const [projects, setProjects] = useState<ProjectOption[]>([]);
+  const [selectedProjectId, setSelectedProjectId] = useState("");
+  const [projectsLoading, setProjectsLoading] = useState(true);
+  const [projectsError, setProjectsError] = useState("");
+  const [tasksLoading, setTasksLoading] = useState(false);
+  const [tasksError, setTasksError] = useState("");
+  const taskLoadRequestId = useRef(0);
   const [createOpen, setCreateOpen]       = useState(false);
   const [isCreating, setIsCreating]       = useState(false);
   const [draggedTaskId, setDraggedTaskId] = useState<string | null>(null);
@@ -643,7 +757,7 @@ export default function TaskManagement() {
   }>({ open: false, task: null, fromColumn: "", toColumn: "", reason: "", error: "" });
   const [isSavingMoveReason, setIsSavingMoveReason] = useState(false);
 
-  const [taskList, setTaskList] = useState<Task[]>(buildTaskList);
+  const [taskList, setTaskList] = useState<Task[]>([]);
 
   // Dialog states
   const [editDialog,     setEditDialog]     = useState<{ open: boolean; task: Task | null }>({ open: false, task: null });
@@ -652,11 +766,17 @@ export default function TaskManagement() {
   const [viewDialog,     setViewDialog]     = useState<{ open: boolean; task: Task | null }>({ open: false, task: null });
   const [subtaskDialog,  setSubtaskDialog]  = useState<{ open: boolean; task: Task | null }>({ open: false, task: null });
   const [priorityDialog, setPriorityDialog] = useState<{ open: boolean; task: Task | null }>({ open: false, task: null });
+  const [deleteDialog, setDeleteDialog] = useState<{ open: boolean; task: Task | null }>({ open: false, task: null });
+  const [isDeleting, setIsDeleting] = useState(false);
   const [linkOpen,       setLinkOpen]       = useState(false);
   const [attachOpen,     setAttachOpen]     = useState(false);
 
   const [newTask, setNewTask] = useState({
-    title: "", description: "", assignedTo: "", priority: "Medium", dueDate: "", column: "To Do",
+    title: "", description: "", assignedTo: "", priority: "Medium", startDate: "", dueDate: "", column: "To Do",
+  });
+  const [newTaskSprintId, setNewTaskSprintId] = useState("");
+  const [newBugDetails, setNewBugDetails] = useState({
+    severity: "Medium", stepsToReproduce: "", expectedResult: "", actualResult: "",
   });
   const activeEmployees = staff.filter(employee =>
     employee.status !== "Inactive" && employee.role.toUpperCase() === "EMPLOYEE"
@@ -671,18 +791,77 @@ export default function TaskManagement() {
   const assigneeOptions = isEmployee
     ? activeInterns.map(intern => ({ key: intern.id, value: intern.userId ?? intern.id, label: intern.name }))
     : activeEmployees.map(employee => ({ key: employee.id, value: employee.userId ?? employee.name, label: employee.name }));
-  const assigneePlaceholder = isEmployee ? "Select Intern" : "Select Employee";
+  const assigneePlaceholder = isEmployee ? "Select Intern" : "Select Resource";
+
+  const loadProjects = useCallback(async () => {
+    try {
+      setProjectsLoading(true);
+      setProjectsError("");
+      const payload = await apiJson<{ projects: ProjectOption[] }>("/projects");
+      if (!Array.isArray(payload?.projects)) throw new Error("The project service returned an invalid response.");
+      setProjects(payload.projects);
+      setSelectedProjectId(current =>
+        current && payload.projects.some(project => project.id === current)
+          ? current
+          : payload.projects[0]?.id ?? ""
+      );
+    } catch (error) {
+      setProjectsError(error instanceof Error ? error.message : "Unable to load projects.");
+    } finally {
+      setProjectsLoading(false);
+    }
+  }, []);
+
+  const loadProjectTasks = useCallback(async (projectId: string) => {
+    const requestId = ++taskLoadRequestId.current;
+    if (!projectId) {
+      setTaskList([]);
+      setTasksError("");
+      setTasksLoading(false);
+      return;
+    }
+    setTaskList([]);
+    setTasksLoading(true);
+    setTasksError("");
+    try {
+      const payload = await apiJson<{ tasks: Task[] }>(`/tasks?projectId=${encodeURIComponent(projectId)}`);
+      if (requestId !== taskLoadRequestId.current) return;
+      if (!Array.isArray(payload?.tasks)) throw new Error("The work-item service returned an invalid response.");
+      setTaskList(payload.tasks.map(task => enrich(task)));
+    } catch (error) {
+      if (requestId !== taskLoadRequestId.current) return;
+      setTasksError(error instanceof Error ? error.message : "Unable to load project work items.");
+    } finally {
+      if (requestId === taskLoadRequestId.current) setTasksLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    const syncTasks = () => setTaskList(buildTaskList());
+    void loadProjects();
+  }, [loadProjects]);
+
+  useEffect(() => {
+    void loadProjectTasks(selectedProjectId);
+  }, [selectedProjectId, loadProjectTasks]);
+
+  useEffect(() => {
+    const syncTasks = () => void loadProjectTasks(selectedProjectId);
     window.addEventListener(APP_DATA_UPDATED_EVENT, syncTasks);
     return () => window.removeEventListener(APP_DATA_UPDATED_EVENT, syncTasks);
-  }, []);
+  }, [loadProjectTasks, selectedProjectId]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get("createTicket") === "1") {
       params.delete("createTicket");
+      const projectId = params.get("projectId") ?? "";
+      if (projectId) setSelectedProjectId(projectId);
+      setActiveWorkItemType("TICKET");
+      setCreatingWorkItemType("TICKET");
+      setNewTask(f => ({ ...f, column: WORK_ITEM_STATUSES.TICKET[0] }));
+      setNewTaskSprintId(params.get("sprintId") ?? "");
+      params.delete("projectId");
+      params.delete("sprintId");
       const nextSearch = params.toString();
       window.history.replaceState(null, "", `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}`);
       if (!isIntern) {
@@ -696,7 +875,7 @@ export default function TaskManagement() {
     const taskId = params.get("taskId");
     if (!taskId || openedTaskIdRef.current === taskId) return;
 
-    const task = taskList.find(t => t.id === taskId || ticketId(t.id, t.ticketType ?? "Task") === taskId);
+    const task = taskList.find(t => t.id === taskId || t.itemId === taskId);
     if (!task) return;
 
     openedTaskIdRef.current = taskId;
@@ -707,6 +886,7 @@ export default function TaskManagement() {
   }, [taskList]);
 
   const visibleTaskList = taskList.filter(task => {
+    if (task.projectId !== selectedProjectId || task.workItemType !== activeWorkItemType) return false;
     if (!session) return false;
     if (isIntern) {
       return task.assignedToUserId === session.user.userId || task.assignedTo === session.user.fullName;
@@ -722,11 +902,21 @@ export default function TaskManagement() {
   const filtered = visibleTaskList.filter(t => {
     const q = searchTerm.toLowerCase();
     const matchSearch = !q || t.title.toLowerCase().includes(q) || t.assignedTo.toLowerCase().includes(q) ||
-      ticketId(t.id, t.ticketType ?? "Task").toLowerCase().includes(q);
+    t.itemId.toLowerCase().includes(q);
     const matchPriority = filterPriority === "all" || t.priority === filterPriority;
     const matchType     = filterType === "all"     || t.ticketType === filterType;
     return matchSearch && matchPriority && matchType;
   }).sort(sortTasks);
+  const activeColumns = columnsForWorkItem(activeWorkItemType);
+  const visibleColumns = activeWorkItemType === "TASK" && isIntern
+    ? activeColumns.filter(col => INTERN_COLUMN_IDS.has(col.id))
+    : activeColumns;
+  const boardGridClass = {
+    4: "grid-cols-4 min-w-[880px]",
+    5: "grid-cols-5 min-w-[1100px]",
+    6: "grid-cols-6 min-w-[1320px]",
+    7: "grid-cols-7 min-w-[1540px]",
+  }[visibleColumns.length] ?? "grid-cols-6 min-w-[1320px]";
 
   const handleAction = (taskId: string, action: string) => {
     if (!isAdmin) return;
@@ -744,45 +934,110 @@ export default function TaskManagement() {
         toast({ title: "Watcher added", description: "You are now watching this ticket." }); break;
       case "Duplicate":
         if (task) {
-          const dup: Task = { ...task, id: `TSK${String(taskList.length + 1).padStart(3, "0")}`, title: `${task.title} (Copy)` };
-          setTaskList(prev => [dup, ...prev]);
-          toast({ title: "Duplicated", description: `"${task.title}" has been duplicated.` });
+          void apiJson<{ task: Task }>("/tasks", {
+            method: "POST",
+            body: JSON.stringify({
+              title: `${task.title} (Copy)`,
+              description: task.description,
+              assignedToUserId: task.assignedToUserId,
+              priority: task.priority,
+              status: WORK_ITEM_STATUSES[task.workItemType][0],
+              projectId: task.projectId,
+              sprintId: task.sprintId,
+              workItemType: task.workItemType,
+              severity: task.severity,
+              stepsToReproduce: task.stepsToReproduce,
+              expectedResult: task.expectedResult,
+              actualResult: task.actualResult,
+              startDate: task.startDate,
+              dueDate: task.dueDate || null,
+            }),
+          }).then(async ({ task: created }) => {
+            setTaskList(current => upsertTask(current, created));
+            await loadProjectTasks(selectedProjectId);
+            toast({ title: "Duplicated", description: `"${task.title}" has been saved as a new work item.` });
+          }).catch(error => toast({
+            title: "Unable to duplicate work item",
+            description: error instanceof Error ? error.message : "Please try again.",
+            variant: "destructive",
+          }));
         }
         break;
       case "Archive":
         requestMove(taskId, "Done");
         break;
       case "Delete":
-        setTaskList(prev => prev.filter(t => t.id !== taskId));
-        toast({ title: "Ticket deleted", variant: "destructive" });
+        if (task) setDeleteDialog({ open: true, task });
         break;
       default:
         toast({ title: action, description: `Action performed successfully.` });
     }
   };
 
+  const confirmDelete = async () => {
+    const task = deleteDialog.task;
+    if (!task || !isAdmin || isDeleting) return;
+
+    setIsDeleting(true);
+    try {
+      await apiJson<void>(`/tasks/${encodeURIComponent(task.id)}`, { method: "DELETE" });
+      setTaskList(current => current.filter(item => item.id !== task.id));
+      setDeleteDialog({ open: false, task: null });
+      toast({ title: "Work item permanently deleted" });
+    } catch (error) {
+      toast({
+        title: "Ticket deletion failed",
+        description: error instanceof Error ? error.message : "Unable to delete the ticket.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
   const handleCreate = async () => {
     if (isIntern) return;
-    if (!newTask.title || !newTask.assignedTo) return;
+    if (!selectedProjectId || !newTask.title.trim() || !newTask.assignedTo) return;
+    if (creatingWorkItemType === "BUG" && !newBugDetails.stepsToReproduce.trim()) return;
     setIsCreating(true);
     try {
-      const payload = await apiJson<{ task: typeof initialTasks[0] }>("/tasks", {
+      const payload = await apiJson<{ task: Task }>("/tasks", {
         method: "POST",
         body: JSON.stringify({
-          title: newTask.title,
+          title: newTask.title.trim(),
           description: newTask.description,
           assignedTo: newTask.assignedTo,
           priority: newTask.priority,
-          dueDate: newTask.dueDate || new Date().toISOString().split("T")[0],
+          startDate: newTask.startDate || null,
+          dueDate: newTask.dueDate || null,
           status: newTask.column,
+          projectId: selectedProjectId,
+          sprintId: newTaskSprintId ? Number(newTaskSprintId) : null,
+          workItemType: creatingWorkItemType,
+          severity: creatingWorkItemType === "BUG" ? newBugDetails.severity : null,
+          stepsToReproduce: creatingWorkItemType === "BUG" ? newBugDetails.stepsToReproduce : null,
+          expectedResult: creatingWorkItemType === "BUG" ? newBugDetails.expectedResult : null,
+          actualResult: creatingWorkItemType === "BUG" ? newBugDetails.actualResult : null,
         }),
       });
 
       setTaskList(prev => upsertTask(prev, payload.task));
-      await refreshAppData();
-      setNewTask({ title: "", description: "", assignedTo: "", priority: "Medium", dueDate: "", column: "To Do" });
+      setNewTask({ title: "", description: "", assignedTo: "", priority: "Medium", startDate: "", dueDate: "", column: WORK_ITEM_STATUSES[creatingWorkItemType][0] });
+      setNewBugDetails({ severity: "Medium", stepsToReproduce: "", expectedResult: "", actualResult: "" });
+      setNewTaskSprintId("");
       setCreateOpen(false);
-      toast({ title: "Ticket created", description: `"${payload.task.title}" added to ${payload.task.status}.` });
+      toast({ title: `${WORK_ITEM_LABELS[creatingWorkItemType].slice(0, -1)} created`, description: `${payload.task.itemId} added to ${payload.task.status}.` });
+
+      try {
+        await loadProjectTasks(selectedProjectId);
+        await refreshAppData();
+      } catch (error) {
+        toast({
+          title: "Ticket saved; board refresh failed",
+          description: error instanceof Error ? error.message : "The ticket is saved. Reload the board to refresh its data.",
+          variant: "destructive",
+        });
+      }
     } catch (error) {
       toast({
         title: "Ticket creation failed",
@@ -794,20 +1049,38 @@ export default function TaskManagement() {
     }
   };
 
+  const handleCreateDialogOpenChange = (open: boolean) => {
+    setCreateOpen(open);
+    if (!open) {
+      setNewTaskSprintId("");
+    }
+  };
+
   const persistTaskUpdate = async (id: string, data: Partial<Task>, extraBody: Record<string, unknown> = {}) => {
-    const payload = await apiJson<{ task: typeof initialTasks[0] }>(`/tasks/${encodeURIComponent(id)}`, {
+    const currentTask = taskList.find(task => task.id === id);
+    if (!currentTask?.version) {
+      throw new Error("Task version is unavailable. Reload the board before saving changes.");
+    }
+    const payload = await apiJson<{ task: Task }>(`/tasks/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: JSON.stringify({
+        expectedVersion: currentTask.version,
         title: data.title,
         description: data.description,
         assignedTo: data.assignedTo,
         priority: data.priority,
+        startDate: data.startDate,
         dueDate: data.dueDate,
+        severity: data.severity,
+        stepsToReproduce: data.stepsToReproduce,
+        expectedResult: data.expectedResult,
+        actualResult: data.actualResult,
         status: data.column ?? data.status,
         ...extraBody,
       }),
     });
     setTaskList(prev => upsertTask(prev, payload.task));
+    await loadProjectTasks(selectedProjectId);
     await refreshAppData();
     return payload.task;
   };
@@ -981,12 +1254,19 @@ export default function TaskManagement() {
     }
   };
 
-  const totalDone    = visibleTaskList.filter(t => t.column === "Done").length;
+  const totalDone    = visibleTaskList.filter(t => ["Done", "Completed", "Closed", "Resolved", "Fulfilled", "Fixed", "Retested"].includes(t.column ?? "")).length;
   const totalBlocked = visibleTaskList.filter(t => t.column === "Blocked").length;
   const totalActive  = visibleTaskList.filter(t => t.column === "In Progress").length;
-  const doneSP       = visibleTaskList.filter(t => t.column === "Done").reduce((a, t) => a + (t.storyPoints ?? 0), 0);
+  const doneSP       = visibleTaskList.filter(t => ["Done", "Completed"].includes(t.column ?? "")).reduce((a, t) => a + (t.storyPoints ?? 0), 0);
   const totalSP      = visibleTaskList.reduce((a, t) => a + (t.storyPoints ?? 0), 0);
   const hasFilters   = searchTerm || filterPriority !== "all" || filterType !== "all";
+  const selectedProject = projects.find(project => project.id === selectedProjectId);
+
+  const openCreateDialog = () => {
+    setCreatingWorkItemType(activeWorkItemType);
+    setNewTask(current => ({ ...current, column: WORK_ITEM_STATUSES[activeWorkItemType][0] }));
+    setCreateOpen(true);
+  };
 
   return (
     <div className="space-y-5">
@@ -994,9 +1274,25 @@ export default function TaskManagement() {
       {/* ── Header ──────────────────────────────────── */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Task Board</h1>
+          <h1 className="text-2xl font-bold tracking-tight">Project Work Boards</h1>
+          {selectedProject && (
+            <p className="mt-1 text-sm text-muted-foreground">
+              Project <span className="font-semibold text-foreground">#{selectedProject.id} · {selectedProject.name}</span>
+            </p>
+          )}
         </div>
         <div className="flex gap-2 items-center w-full sm:w-auto flex-wrap">
+          <Select value={selectedProjectId} onValueChange={setSelectedProjectId} disabled={projectsLoading || projects.length === 0}>
+            <SelectTrigger className="h-8 w-full sm:w-64 text-xs">
+              <FolderKanban size={13} className="mr-1 shrink-0 text-primary" />
+              <SelectValue placeholder={projectsLoading ? "Loading projects..." : "Select project"} />
+            </SelectTrigger>
+            <SelectContent>
+              {projects.map(project => (
+                <SelectItem key={project.id} value={project.id}>#{project.id} · {project.name}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
           {/* Search */}
           <div className="relative flex-1 sm:w-52 sm:flex-none">
             <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
@@ -1024,7 +1320,7 @@ export default function TaskManagement() {
             <SelectTrigger className="h-8 text-xs w-28"><SelectValue placeholder="Type" /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All Types</SelectItem>
-              {Object.keys(TICKET_TYPE_CONFIG).map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}
+              {Object.entries(TICKET_TYPE_CONFIG).map(([type, config]) => <SelectItem key={type} value={type}>{config.label}</SelectItem>)}
             </SelectContent>
           </Select>
 
@@ -1048,20 +1344,62 @@ export default function TaskManagement() {
           </div>
 
           {!isIntern && (
-            <Button size="sm" className="gap-1.5 h-8 shrink-0" onClick={() => setCreateOpen(true)}>
-              <Plus size={14} />Create
+            <Button size="sm" className="gap-1.5 h-8 shrink-0" onClick={openCreateDialog} disabled={!selectedProjectId}>
+              <Plus size={14} />Create {WORK_ITEM_LABELS[activeWorkItemType].slice(0, -1)}
             </Button>
           )}
         </div>
       </div>
 
+      <div className="flex gap-2 border-b overflow-x-auto">
+        {(["TICKET", "REQUEST", "BUG", "TASK"] as WorkItemType[]).map(type => (
+          <button
+            key={type}
+            type="button"
+            aria-pressed={activeWorkItemType === type}
+            onClick={() => {
+              setActiveWorkItemType(type);
+              setFilterType("all");
+              setNewTask(current => ({ ...current, column: WORK_ITEM_STATUSES[type][0] }));
+            }}
+            className={cn(
+              "whitespace-nowrap border-b-2 px-4 py-2.5 text-sm font-medium transition-colors",
+              activeWorkItemType === type
+                ? "border-primary text-primary"
+                : "border-transparent text-muted-foreground hover:text-foreground"
+            )}
+          >
+            {WORK_ITEM_LABELS[type]}
+          </button>
+        ))}
+      </div>
+
+      {projectsError && <p className="text-sm text-destructive">{projectsError}</p>}
+      {tasksError && <p className="text-sm text-destructive">{tasksError}</p>}
+      {projectsLoading && <p className="text-sm text-muted-foreground">Loading projects...</p>}
+      {!projectsLoading && !projectsError && projects.length === 0 && (
+        <p className="text-sm text-muted-foreground">No projects are available to display.</p>
+      )}
+      {!projectsLoading && selectedProject && tasksLoading && (
+        <p className="text-sm text-muted-foreground">Loading {WORK_ITEM_LABELS[activeWorkItemType].toLowerCase()} for this project...</p>
+      )}
+
       {/* ── Sprint stats ─────────────────────────────── */}
+      {selectedProject && !projectsLoading && !projectsError && !tasksLoading && !tasksError && (
+      <>
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         {[
-          { label: "Total Tickets", value: taskList.length, color: "text-foreground" },
-          { label: "In Progress",   value: totalActive,     color: "text-blue-600" },
-          { label: "Blocked",       value: totalBlocked,    color: "text-red-600" },
-          { label: "Story Points",  value: `${doneSP}/${totalSP}sp`, color: "text-green-600" },
+          { label: `Total ${WORK_ITEM_LABELS[activeWorkItemType]}`, value: visibleTaskList.length, color: "text-foreground" },
+          { label: "In Progress", value: totalActive, color: "text-blue-600" },
+          ...(activeWorkItemType === "TASK"
+            ? [
+                { label: "Blocked", value: totalBlocked, color: "text-red-600" },
+                { label: "Ticket Points", value: `${doneSP}/${totalSP} TP`, color: "text-green-600" },
+              ]
+            : [
+                { label: "Resolved / Closed", value: totalDone, color: "text-green-600" },
+                { label: "High Priority", value: visibleTaskList.filter(task => task.priority === "High" || task.priority === "Critical").length, color: "text-red-600" },
+              ]),
         ].map(s => (
           <Card key={s.label} className="border shadow-sm">
             <CardContent className="p-3 flex items-center justify-between">
@@ -1073,7 +1411,15 @@ export default function TaskManagement() {
       </div>
 
       {/* ── Board / List ─────────────────────────────── */}
-      {viewMode === "kanban" ? (
+      {visibleTaskList.length === 0 ? (
+        <div className="rounded-xl border border-dashed py-14 text-center">
+          <h2 className="font-semibold">No {WORK_ITEM_LABELS[activeWorkItemType].toLowerCase()} yet</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {selectedProject.name} has no {WORK_ITEM_LABELS[activeWorkItemType].toLowerCase()}.
+            {!isIntern && " Create one to get started."}
+          </p>
+        </div>
+      ) : viewMode === "kanban" ? (
         <div className="overflow-x-auto pb-4 -mx-1 px-1">
           <div className={cn("grid gap-3 h-[calc(100vh-20rem)] min-h-[460px]", boardGridClass)}>
           {visibleColumns.map(col => {
@@ -1120,7 +1466,7 @@ export default function TaskManagement() {
                         "h-16 border-2 border-dashed rounded-xl flex items-center justify-center text-[10px] transition-colors",
                         isDragOver ? "border-primary/40 text-primary/70 bg-primary/5" : "text-muted-foreground/40"
                       )}>
-                        {isDragOver ? "Drop here" : "No tickets"}
+                        {isDragOver ? "Drop here" : "No items"}
                       </div>
                     )}
                   </div>
@@ -1145,14 +1491,14 @@ export default function TaskManagement() {
                   <TableHead className="text-xs">Type</TableHead>
                   <TableHead className="text-xs">Priority</TableHead>
                   <TableHead className="text-xs">Status</TableHead>
-                  <TableHead className="text-xs">SP</TableHead>
+                  {activeWorkItemType === "TASK" && <TableHead className="text-xs">Ticket Points</TableHead>}
                   <TableHead className="text-xs">Due</TableHead>
                   {isAdmin && <TableHead className="w-10" />}
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {filtered.length === 0 ? (
-                  <TableRow><TableCell colSpan={isAdmin ? 9 : 8} className="h-28 text-center text-muted-foreground text-sm">No tickets found.</TableCell></TableRow>
+                  <TableRow><TableCell colSpan={isAdmin ? (activeWorkItemType === "TASK" ? 9 : 8) : (activeWorkItemType === "TASK" ? 8 : 7)} className="h-28 text-center text-muted-foreground text-sm">No work items match your filters.</TableCell></TableRow>
                 ) : filtered.map(task => {
                   const tc   = TICKET_TYPE_CONFIG[task.ticketType ?? "Task"];
                   const TIcon= tc.icon;
@@ -1161,7 +1507,7 @@ export default function TaskManagement() {
                     <TableRow key={task.id} className="hover:bg-muted/30 transition-colors cursor-pointer"
                       onClick={() => setViewDialog({ open: true, task })}>
                       <TableCell className="font-mono text-[10px] text-muted-foreground font-semibold">
-                        {ticketId(task.id, task.ticketType ?? "Task")}
+                        {task.itemId}
                       </TableCell>
                       <TableCell>
                         <p className="font-semibold text-xs">{task.title}</p>
@@ -1179,7 +1525,7 @@ export default function TaskManagement() {
                       </TableCell>
                       <TableCell>
                         <span className={cn("flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded w-fit", tc.cls)}>
-                          <TIcon size={9} />{task.ticketType}
+                          <TIcon size={9} />{tc.label}
                         </span>
                       </TableCell>
                       <TableCell>
@@ -1195,9 +1541,11 @@ export default function TaskManagement() {
                           </SelectContent>
                         </Select>
                       </TableCell>
-                      <TableCell className="text-xs font-semibold text-muted-foreground">{task.storyPoints}sp</TableCell>
+                      {activeWorkItemType === "TASK" && (
+                        <TableCell className="text-xs font-semibold text-muted-foreground">{task.storyPoints} TP</TableCell>
+                      )}
                       <TableCell className="text-xs text-muted-foreground">
-                        {new Date(task.dueDate).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
+                        {task.dueDate ? new Date(task.dueDate).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "—"}
                       </TableCell>
                       {isAdmin && (
                         <TableCell onClick={e => e.stopPropagation()}>
@@ -1211,10 +1559,12 @@ export default function TaskManagement() {
             </Table>
           </div>
           <div className="p-3 border-t flex items-center justify-between text-xs text-muted-foreground">
-            <span>Showing {filtered.length} of {visibleTaskList.length} tickets</span>
+            <span>Showing {filtered.length} of {visibleTaskList.length} {WORK_ITEM_LABELS[activeWorkItemType].toLowerCase()}</span>
             <span className="font-semibold">{totalDone} Done · {totalBlocked} Blocked · {totalActive} Active</span>
           </div>
         </Card>
+      )}
+      </>
       )}
 
       {/* ── Create Ticket Dialog ──────────────────────── */}
@@ -1227,7 +1577,7 @@ export default function TaskManagement() {
               <div className="rounded-lg border bg-muted/20 p-3 space-y-1.5">
                 <p className="text-[10px] font-semibold uppercase text-muted-foreground">Task</p>
                 <p className="font-mono text-xs text-muted-foreground">
-                  {ticketId(moveReasonDialog.task.id, moveReasonDialog.task.ticketType ?? "Task")}
+                  {moveReasonDialog.task.itemId}
                 </p>
                 <p className="text-sm font-semibold leading-snug">{moveReasonDialog.task.title}</p>
               </div>
@@ -1271,7 +1621,7 @@ export default function TaskManagement() {
               <div className="rounded-lg border bg-muted/20 p-3 space-y-1.5">
                 <p className="text-[10px] font-semibold uppercase text-muted-foreground">Task</p>
                 <p className="font-mono text-xs text-muted-foreground">
-                  {ticketId(dragAssignDialog.task.id, dragAssignDialog.task.ticketType ?? "Task")}
+                  {dragAssignDialog.task.itemId}
                 </p>
                 <p className="text-sm font-semibold leading-snug">{dragAssignDialog.task.title}</p>
               </div>
@@ -1300,7 +1650,7 @@ export default function TaskManagement() {
                   value={dragAssignDialog.assignee}
                   onValueChange={value => setDragAssignDialog(current => ({ ...current, assignee: value }))}
                 >
-                  <SelectTrigger><SelectValue placeholder="Select Employee" /></SelectTrigger>
+                  <SelectTrigger><SelectValue placeholder="Select Resource" /></SelectTrigger>
                   <SelectContent>
                     {activeEmployees.map(employee => (
                       <SelectItem key={employee.id} value={employee.userId ?? employee.name}>
@@ -1312,7 +1662,7 @@ export default function TaskManagement() {
                             </AvatarFallback>
                           </Avatar>
                           <span>{employee.name}</span>
-                          <span className="text-[10px] text-muted-foreground">Employee</span>
+                          <span className="text-[10px] text-muted-foreground">Resource</span>
                         </div>
                       </SelectItem>
                     ))}
@@ -1345,13 +1695,18 @@ export default function TaskManagement() {
       </Dialog>
 
       {!isIntern && (
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+      <Dialog open={createOpen} onOpenChange={handleCreateDialogOpenChange}>
         <DialogContent className="sm:max-w-lg">
-          <DialogHeader><DialogTitle>Create Ticket</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle>Create {WORK_ITEM_LABELS[creatingWorkItemType].slice(0, -1)}</DialogTitle></DialogHeader>
           <div className="space-y-4 py-2">
+            {selectedProject && (
+              <div className="rounded-md bg-muted/40 px-3 py-2 text-sm">
+                Project <span className="font-semibold">#{selectedProject.id} · {selectedProject.name}</span>
+              </div>
+            )}
             <div className="space-y-1.5">
               <Label>Title <span className="text-destructive">*</span></Label>
-              <Input placeholder="e.g. Fix authentication crash on submit"
+              <Input placeholder={`Enter ${WORK_ITEM_LABELS[creatingWorkItemType].slice(0, -1).toLowerCase()} title`}
                 value={newTask.title} onChange={e => setNewTask(f => ({...f, title: e.target.value}))} />
             </div>
             <div className="space-y-1.5">
@@ -1381,10 +1736,10 @@ export default function TaskManagement() {
             </div>
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-1.5">
-                <Label>Column</Label>
+                <Label>Status</Label>
                 <Select value={newTask.column} onValueChange={v => setNewTask(f => ({...f, column: v}))}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>{JIRA_COLUMNS.map(c => <SelectItem key={c.id} value={c.id}>{c.label}</SelectItem>)}</SelectContent>
+                  <SelectContent>{WORK_ITEM_STATUSES[creatingWorkItemType].map(status => <SelectItem key={status} value={status}>{status}</SelectItem>)}</SelectContent>
                 </Select>
               </div>
               <div className="space-y-1.5">
@@ -1392,11 +1747,40 @@ export default function TaskManagement() {
                 <Input type="date" value={newTask.dueDate} onChange={e => setNewTask(f => ({...f, dueDate: e.target.value}))} />
               </div>
             </div>
+            {creatingWorkItemType === "TASK" && (
+              <div className="space-y-1.5">
+                <Label>Start Date</Label>
+                <Input type="date" value={newTask.startDate} onChange={e => setNewTask(f => ({ ...f, startDate: e.target.value }))} />
+              </div>
+            )}
+            {creatingWorkItemType === "BUG" && (
+              <div className="space-y-3 rounded-lg border p-3">
+                <div className="space-y-1.5">
+                  <Label>Severity</Label>
+                  <Select value={newBugDetails.severity} onValueChange={severity => setNewBugDetails(current => ({ ...current, severity }))}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>{["Low", "Medium", "High", "Critical"].map(severity => <SelectItem key={severity} value={severity}>{severity}</SelectItem>)}</SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Steps to reproduce <span className="text-destructive">*</span></Label>
+                  <Textarea rows={2} value={newBugDetails.stepsToReproduce} onChange={event => setNewBugDetails(current => ({ ...current, stepsToReproduce: event.target.value }))} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Expected result</Label>
+                  <Textarea rows={2} value={newBugDetails.expectedResult} onChange={event => setNewBugDetails(current => ({ ...current, expectedResult: event.target.value }))} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Actual result</Label>
+                  <Textarea rows={2} value={newBugDetails.actualResult} onChange={event => setNewBugDetails(current => ({ ...current, actualResult: event.target.value }))} />
+                </div>
+              </div>
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setCreateOpen(false)}>Cancel</Button>
-            <Button onClick={handleCreate} disabled={isCreating || !newTask.title || !newTask.assignedTo}>
-              {isCreating ? "Creating..." : "Create Ticket"}
+            <Button onClick={handleCreate} disabled={isCreating || !selectedProjectId || !newTask.title.trim() || !newTask.assignedTo || (creatingWorkItemType === "BUG" && !newBugDetails.stepsToReproduce.trim())}>
+              {isCreating ? "Creating..." : `Create ${WORK_ITEM_LABELS[creatingWorkItemType].slice(0, -1)}`}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1418,6 +1802,7 @@ export default function TaskManagement() {
         task={moveDialog.task} open={moveDialog.open}
         onClose={() => setMoveDialog({ open: false, task: null })}
         onSave={col => { if (moveDialog.task) requestMove(moveDialog.task.id, col); }}
+        columns={columnsForWorkItem(moveDialog.task?.workItemType ?? activeWorkItemType)}
       />
       <ViewDetailsDialog
         task={viewDialog.task} open={viewDialog.open}
@@ -1435,6 +1820,33 @@ export default function TaskManagement() {
       />
       <LinkIssueDialog open={linkOpen} onClose={() => setLinkOpen(false)} />
       <AttachmentDialog open={attachOpen} onClose={() => setAttachOpen(false)} />
+      <Dialog
+        open={deleteDialog.open}
+        onOpenChange={open => {
+          if (!isDeleting && !open) setDeleteDialog({ open: false, task: null });
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Delete ticket permanently?</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            “{deleteDialog.task?.title}” will be permanently removed. This action cannot be undone.
+          </p>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setDeleteDialog({ open: false, task: null })}
+              disabled={isDeleting}
+            >
+              Cancel
+            </Button>
+            <Button variant="destructive" onClick={() => void confirmDelete()} disabled={isDeleting}>
+              {isDeleting ? "Deleting..." : "Delete Permanently"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

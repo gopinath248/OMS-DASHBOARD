@@ -445,7 +445,7 @@ export default function ProjectDetail() {
             </CardHeader>
             <CardContent>
               {assignedStaffData.length === 0 ? (
-                <p className="text-sm text-muted-foreground">No employees assigned.</p>
+                <p className="text-sm text-muted-foreground">No resources assigned.</p>
               ) : (
                 <div className="space-y-3">
                   {assignedStaffData.map(s => (

@@ -12,7 +12,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
 import { leaveRequests as initialLeaveRequests, type LeaveRequest } from "@/data/mockData";
 import { getAuthSession } from "@/lib/auth";
-import { apiJson } from "@/lib/api";
+import { APP_DATA_UPDATED_EVENT, apiJson } from "@/lib/api";
 
 type Leave = LeaveRequest;
 
@@ -35,6 +35,8 @@ const INITIAL_LIST: Leave[] = initialLeaveRequests.map(l => ({
 
 export default function LeaveManagement() {
   const { toast } = useToast();
+  const session = getAuthSession();
+  const canProcessLeave = session?.user.role === "ADMIN";
   const [leaveList, setLeaveList] = useState<Leave[]>(INITIAL_LIST);
   const [loading, setLoading] = useState(false);
   const [processingId, setProcessingId] = useState<string | null>(null);
@@ -90,26 +92,12 @@ export default function LeaveManagement() {
   }, []);
 
   useEffect(() => {
-    const session = getAuthSession();
-    if (!session) return;
-
-    const source = new EventSource(`/api/chat/events?token=${encodeURIComponent(session.token)}`);
-    const updateFromEvent = (event: Event) => {
-      const payload = JSON.parse((event as MessageEvent).data) as { leave?: Leave };
-      if (payload.leave) upsertLeave(payload.leave);
-    };
-
-    source.addEventListener("leave_request_created", updateFromEvent);
-    source.addEventListener("leave_request_approved", updateFromEvent);
-    source.addEventListener("leave_request_rejected", updateFromEvent);
-    source.onerror = () => {
-      loadLeaves();
-    };
-
-    return () => source.close();
+    window.addEventListener(APP_DATA_UPDATED_EVENT, loadLeaves);
+    return () => window.removeEventListener(APP_DATA_UPDATED_EVENT, loadLeaves);
   }, []);
 
   const handleApprove = async (id: string, name: string) => {
+    if (!canProcessLeave) return;
     setProcessingId(id);
     try {
       const payload = await apiJson<{ leaveRequest: Leave }>(`/leave-requests/${encodeURIComponent(id)}/status`, {
@@ -146,6 +134,7 @@ export default function LeaveManagement() {
     if (!reason) return;
     const { leave } = rejectDialog;
     if (!leave) return;
+    if (!canProcessLeave) return;
 
     setProcessingId(leave.id);
     try {
@@ -184,6 +173,16 @@ export default function LeaveManagement() {
     status === "Approved" ? "text-green-600 border-green-200 bg-green-50" :
     status === "Rejected" ? "text-red-600 border-red-200 bg-red-50" :
     "text-orange-600 border-orange-200 bg-orange-50";
+
+  const dayLabel = (days: number) => `${days} day${days === 1 ? "" : "s"}`;
+  const durationText = (leave: Leave) =>
+    leave.startDate === leave.endDate
+      ? `${leave.startDate} (${dayLabel(leave.duration)})`
+      : `${leave.startDate} to ${leave.endDate} (${dayLabel(leave.duration)})`;
+  const leaveDurationLabel = (leave: Leave) =>
+    leave.startDate === leave.endDate
+      ? (leave.halfDay || leave.duration === 0.5 ? "Half Day" : "Full Day")
+      : "";
 
   const isReasonValid = selectedPreset === "Other (Custom Reason)"
     ? customReason.trim().length > 0
@@ -224,7 +223,7 @@ export default function LeaveManagement() {
           <div className="relative flex-1 max-w-sm">
             <Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
             <Input
-              placeholder="Search Employees..."
+              placeholder="Search Resources..."
               className="pl-9"
               value={searchTerm}
               onChange={e => setSearchTerm(e.target.value)}
@@ -244,7 +243,7 @@ export default function LeaveManagement() {
           <Table>
             <TableHeader className="bg-muted/50">
               <TableRow>
-                <TableHead>Employee</TableHead>
+                <TableHead>Resource</TableHead>
                 <TableHead>ID</TableHead>
                 <TableHead>Type</TableHead>
                 <TableHead>Dates</TableHead>
@@ -266,7 +265,7 @@ export default function LeaveManagement() {
                   <TableCell>
                     <div>
                       <p className="font-medium">{leave.internName}</p>
-                      <p className="text-xs text-muted-foreground">{leave.applicantRole ?? "EMPLOYEE"}</p>
+                      <p className="text-xs text-muted-foreground">{leave.applicantRole?.toUpperCase() === "EMPLOYEE" ? "Resource" : leave.applicantRole ?? "Resource"}</p>
                       {leave.status === "Rejected" && leave.rejectionReason && (
                         <p className="text-xs text-red-500 mt-0.5 flex items-center gap-1">
                           <AlertTriangle size={10} /> Rejected: {leave.rejectionReason}
@@ -274,10 +273,15 @@ export default function LeaveManagement() {
                       )}
                     </div>
                   </TableCell>
-                  <TableCell className="text-sm text-muted-foreground">{leave.employeeId ?? leave.applicantId ?? "-"}</TableCell>
+                  <TableCell className="text-sm text-muted-foreground">
+                    <span className="block">{leave.resourceCode || leave.employeeId || leave.applicantId || "-"}</span>
+                    {leave.resourceId && <span className="block font-mono text-xs">{leave.resourceId}</span>}
+                  </TableCell>
                   <TableCell>
                     <Badge variant="outline" className="font-normal">{leave.type}</Badge>
-                    {leave.halfDay && <p className="text-xs text-muted-foreground mt-1">{leave.halfDayPeriod || "Half day"}</p>}
+                    {leave.startDate === leave.endDate && (
+                      <p className="text-xs text-muted-foreground mt-1">{leaveDurationLabel(leave)}</p>
+                    )}
                   </TableCell>
                   <TableCell className="text-sm text-muted-foreground">
                     {leave.startDate} → {leave.endDate}
@@ -293,7 +297,7 @@ export default function LeaveManagement() {
                   </TableCell>
                   <TableCell className="text-right">
                     <div className="flex justify-end gap-2">
-                      {leave.status === "Pending" && (
+                      {canProcessLeave && leave.status === "Pending" && (
                         <>
                           <Button
                             size="sm" variant="outline"
@@ -341,12 +345,13 @@ export default function LeaveManagement() {
             <div className="space-y-4 py-2">
               <div className="grid grid-cols-2 gap-4 text-sm">
                 <div>
-                  <span className="text-muted-foreground block mb-1">Employee / Intern</span>
+                  <span className="text-muted-foreground block mb-1">Resource / Intern</span>
                   <span className="font-semibold">{viewLeave.internName}</span>
                 </div>
                 <div>
                   <span className="text-muted-foreground block mb-1">ID</span>
-                  <span className="font-medium">{viewLeave.employeeId ?? viewLeave.applicantId ?? "-"}</span>
+                  <span className="font-medium">{viewLeave.resourceCode || viewLeave.employeeId || viewLeave.applicantId || "-"}</span>
+                  {viewLeave.resourceId && <span className="block font-mono text-xs">{viewLeave.resourceId}</span>}
                 </div>
                 <div>
                   <span className="text-muted-foreground block mb-1">Leave Type</span>
@@ -354,8 +359,14 @@ export default function LeaveManagement() {
                 </div>
                 <div>
                   <span className="text-muted-foreground block mb-1">Duration</span>
-                  <span>{viewLeave.startDate} to {viewLeave.endDate} ({viewLeave.duration} days)</span>
+                  <span>{durationText(viewLeave)}</span>
                 </div>
+                {viewLeave.startDate === viewLeave.endDate && (
+                  <div>
+                    <span className="text-muted-foreground block mb-1">Leave Duration</span>
+                    <span>{leaveDurationLabel(viewLeave)}</span>
+                  </div>
+                )}
                 <div>
                   <span className="text-muted-foreground block mb-1">Status</span>
                   <Badge variant="outline" className={statusBadgeClass(viewLeave.status)}>{viewLeave.status}</Badge>
@@ -364,12 +375,6 @@ export default function LeaveManagement() {
                   <span className="text-muted-foreground block mb-1">Submitted</span>
                   <span>{viewLeave.submittedAt ? new Date(viewLeave.submittedAt).toLocaleString() : "-"}</span>
                 </div>
-                {viewLeave.halfDay && (
-                  <div className="col-span-2">
-                    <span className="text-muted-foreground block mb-1">Half-Day Information</span>
-                    <span>{viewLeave.halfDayPeriod || "Half day"}</span>
-                  </div>
-                )}
                 <div className="col-span-2">
                   <span className="text-muted-foreground block mb-1">Reason for Leave</span>
                   <p className="bg-muted/50 p-3 rounded-md leading-relaxed">{viewLeave.reason}</p>
@@ -384,7 +389,7 @@ export default function LeaveManagement() {
                   </div>
                 )}
               </div>
-              {viewLeave.status === "Pending" && (
+              {canProcessLeave && viewLeave.status === "Pending" && (
                 <DialogFooter>
                   <Button
                     variant="outline"

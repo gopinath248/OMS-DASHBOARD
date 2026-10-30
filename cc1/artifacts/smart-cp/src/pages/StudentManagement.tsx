@@ -481,7 +481,7 @@ export default function StudentManagement() {
         <div className="relative flex-1">
           <Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
           <Input
-            placeholder="Search project, intern, employee, designation, status..."
+            placeholder="Search project, intern, resource, designation, status..."
             className="pl-9"
             value={searchTerm}
             onChange={e => setSearchTerm(e.target.value)}

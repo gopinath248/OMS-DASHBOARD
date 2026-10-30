@@ -3,6 +3,13 @@ import { Router, type IRouter } from "express";
 import bcrypt from "bcryptjs";
 import { pool, type UserRole } from "@workspace/db";
 import { requireAuth, requireRole } from "../middlewares/auth";
+import { logAuditAction } from "../lib/auditLog";
+import {
+  formatStaffUserId,
+  highestStaffUserIdSequence,
+  normalizeStaffNamePrefix,
+} from "../lib/staff-user-id";
+import { formatResourceId, resourceCodeFromId } from "../lib/resource-id";
 
 const router: IRouter = Router();
 
@@ -141,11 +148,16 @@ function normalizeRole(role: unknown): UserRole | null {
 
 function normalizeStatus(status: unknown) {
   const parsed = text(status);
-  return parsed || "Active";
+  const normalized = parsed.trim().toLowerCase();
+  if (normalized === "inactive") return "Inactive";
+  if (normalized === "resigned" || normalized === "resingned") return "Resigned";
+  if (normalized === "on leave" || normalized === "on_leave") return "On Leave";
+  return "Active";
 }
 
 function authStatus(status: string) {
-  return status.toLowerCase() === "inactive" ? "Inactive" : "Active";
+  const normalized = status.toLowerCase();
+  return normalized === "inactive" || normalized === "resigned" ? "Inactive" : "Active";
 }
 
 function displayRole(role: UserRole) {
@@ -161,11 +173,10 @@ function passwordFromBody(value: unknown) {
   return parsed || generateTemporaryPassword();
 }
 
-function userIdFor(name: string, code: string, source: "first" | "last") {
-  const parts = name.split(/\s+/).filter(Boolean);
-  const namePart = source === "last" ? parts.at(-1) : parts[0];
-  const safeName = (namePart || "USER").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
-  return `${safeName}CC${code.slice(-3)}`;
+function internUserIdFor(name: string, traineeCode: string) {
+  const firstName = name.split(/\s+/).filter(Boolean)[0];
+  const safeName = (firstName || "USER").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+  return `${safeName}CC${traineeCode.slice(-3)}`;
 }
 
 async function nextCode(client: { query: typeof pool.query }, table: "employees" | "trainees", column: "employee_code" | "trainee_code", prefix: "EMP" | "INT") {
@@ -180,6 +191,18 @@ async function nextCode(client: { query: typeof pool.query }, table: "employees"
   const latest = result.rows[0]?.code;
   const next = latest ? Number(latest.slice(3)) + 1 : 1;
   return `${prefix}${String(next).padStart(3, "0")}`;
+}
+
+async function nextResourceId(client: { query: typeof pool.query }) {
+  const result = await client.query<{ last_sequence: string }>(
+    `UPDATE employee_resource_id_sequences
+     SET last_sequence = last_sequence + 1, updated_at = NOW()
+     WHERE id = 1
+     RETURNING last_sequence`,
+  );
+  const sequence = result.rows[0]?.last_sequence;
+  if (!sequence) throw new Error("Unable to allocate a Resource ID.");
+  return formatResourceId(sequence);
 }
 
 function assertRequired(value: string, label: string, errors: string[]) {
@@ -205,7 +228,8 @@ function managerMatchesEmployee(manager: unknown, employee: DbRow) {
 async function readEmployees() {
   const [employees, trainees, projectMembers] = await Promise.all([
     rows(`
-      SELECT e.employee_code, e.user_id, e.designation, e.phone, e.bio, e.status,
+      SELECT e.employee_code, e.resource_id, e.user_id, e.designation, e.phone, e.bio, e.status,
+             e.resigned_date, e.is_resigned, e.department_name,
              u.full_name, u.email, u.role, u.avatar_url, COALESCE(p.monthly_salary, 0) AS monthly_salary
       FROM employees e
       JOIN users u ON u.user_id = e.user_id
@@ -251,15 +275,20 @@ async function readEmployees() {
 
     return {
       id: employeeCode,
+      resourceId: asString(employee.resource_id),
+      resourceCode: resourceCodeFromId(asString(employee.resource_id)),
       userId: asString(employee.user_id),
       name: asString(employee.full_name),
       designation: asString(employee.designation),
+      department: asString(employee.department_name) || "Engineering",
       role: displayRole(normalizeRole(employee.role) ?? "EMPLOYEE"),
       assignedInterns: [...new Set([...managerAssignedInterns, ...projectAssignedInterns])],
       email: asString(employee.email),
       avatarUrl: asString(employee.avatar_url),
       phone: asString(employee.phone),
       status: asString(employee.status, "Active"),
+      isResigned: Boolean(employee.is_resigned),
+      resignedDate: employee.resigned_date ? String(employee.resigned_date).slice(0, 10) : null,
       bio: asString(employee.bio),
       salary: asNumber(employee.monthly_salary, 0),
     };
@@ -339,6 +368,9 @@ router.post("/employees", requireAuth, requireRole(ADMIN_ONLY), async (req, res)
 
   const errors: string[] = [];
   assertRequired(fullName, "Name", errors);
+  if (fullName && !normalizeStaffNamePrefix(fullName)) {
+    errors.push("Name must contain at least one letter or number to generate a User ID.");
+  }
   assertRequired(designation, "Designation", errors);
   assertRequired(temporaryPassword, "Temporary password", errors);
   if (!role) errors.push("Role must be ADMIN, EMPLOYEE, INTERN, HR, or MANAGER.");
@@ -361,14 +393,15 @@ router.post("/employees", requireAuth, requireRole(ADMIN_ONLY), async (req, res)
   try {
     await client.query("BEGIN");
 
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended('staff:employee-create', 0))");
     const employeeCode = await nextCode(client, "employees", "employee_code", "EMP");
-    const userId = userIdFor(fullName, employeeCode, "last");
+    const resourceId = await nextResourceId(client);
     const passwordHash = await bcrypt.hash(temporaryPassword, 12);
 
-    const duplicateUser = await client.query("SELECT 1 FROM users WHERE user_id = $1 OR lower(email) = lower($2) LIMIT 1", [userId, email]);
+    const duplicateUser = await client.query("SELECT 1 FROM users WHERE lower(email) = lower($1) LIMIT 1", [email]);
     if (duplicateUser.rowCount) {
       await client.query("ROLLBACK");
-      res.status(409).json({ error: "A user with this User ID or email already exists." });
+      res.status(409).json({ error: "A user with this email already exists." });
       return;
     }
 
@@ -379,16 +412,58 @@ router.post("/employees", requireAuth, requireRole(ADMIN_ONLY), async (req, res)
       return;
     }
 
+    const namePrefix = normalizeStaffNamePrefix(fullName);
+    const existingIds = await client.query<{ user_id: string }>(
+      "SELECT user_id FROM users WHERE UPPER(user_id) LIKE $1",
+      [`${namePrefix}CCGHTS%`],
+    );
+    const existingSequence = highestStaffUserIdSequence(
+      fullName,
+      existingIds.rows.map(row => row.user_id),
+    );
     await client.query(
-      `INSERT INTO users (user_id, password_hash, full_name, email, role, status)
-       VALUES ($1, $2, $3, $4, $5::user_role, $6::user_status)`,
-      [userId, passwordHash, fullName, email, employeeRole, authStatus(status)],
+      `INSERT INTO staff_user_id_sequences (name_prefix, last_sequence)
+       VALUES ($1, $2)
+       ON CONFLICT (name_prefix) DO UPDATE
+       SET last_sequence = GREATEST(staff_user_id_sequences.last_sequence, EXCLUDED.last_sequence),
+           updated_at = NOW()`,
+      [namePrefix, existingSequence.toString()],
     );
 
+    let userId: string;
+    while (true) {
+      const allocatedSequence = await client.query<{ last_sequence: string }>(
+        `UPDATE staff_user_id_sequences
+         SET last_sequence = last_sequence + 1, updated_at = NOW()
+         WHERE name_prefix = $1
+         RETURNING last_sequence`,
+        [namePrefix],
+      );
+      const sequence = allocatedSequence.rows[0]?.last_sequence;
+      if (!sequence) throw new Error("Unable to allocate a User ID sequence.");
+
+      userId = formatStaffUserId(fullName, sequence);
+      const insertedUser = await client.query<{ user_id: string }>(
+        `INSERT INTO users (user_id, password_hash, full_name, email, role, status)
+         VALUES ($1, $2, $3, $4, $5::user_role, $6::user_status)
+         ON CONFLICT DO NOTHING
+         RETURNING user_id`,
+        [userId, passwordHash, fullName, email, employeeRole, authStatus(status)],
+      );
+      if (insertedUser.rowCount) break;
+
+      const emailConflict = await client.query("SELECT 1 FROM users WHERE lower(email) = lower($1) LIMIT 1", [email]);
+      if (emailConflict.rowCount) {
+        await client.query("ROLLBACK");
+        res.status(409).json({ error: "A user with this email already exists." });
+        return;
+      }
+    }
+
     await client.query(
-      `INSERT INTO employees (user_id, employee_code, designation, phone, bio, status, created_by, updated_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $7)`,
-      [userId, employeeCode, designation, phone, bio, status, req.authUser!.userId],
+      `INSERT INTO employees (user_id, employee_code, resource_id, designation, phone, bio, status, created_by, updated_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)`,
+      [userId, employeeCode, resourceId, designation, phone, bio, status, req.authUser!.userId],
     );
 
     await upsertSalaryProfile(client, employeeCode, "employees", monthlySalary ?? 0);
@@ -398,6 +473,8 @@ router.post("/employees", requireAuth, requireRole(ADMIN_ONLY), async (req, res)
     res.status(201).json({
       employee: {
         id: employeeCode,
+        resourceId,
+        resourceCode: resourceCodeFromId(resourceId),
         userId,
         name: fullName,
         email,
@@ -655,7 +732,7 @@ router.post("/interns", requireAuth, requireRole(INTERN_CREATORS), async (req, r
     await client.query("BEGIN");
 
     const traineeCode = await nextCode(client, "trainees", "trainee_code", "INT");
-    const userId = userIdFor(fullName, traineeCode, "first");
+    const userId = internUserIdFor(fullName, traineeCode);
     const passwordHash = await bcrypt.hash(temporaryPassword, 12);
 
     const duplicateUser = await client.query("SELECT 1 FROM users WHERE user_id = $1 OR lower(email) = lower($2) LIMIT 1", [userId, email]);
@@ -850,6 +927,119 @@ router.put("/employees/:id", requireAuth, requireRole(ADMIN_ONLY), async (req, r
     await client.query("ROLLBACK").catch(() => undefined);
     req.log?.error({ err: error }, "Employee update failed");
     res.status(500).json({ error: "Unable to update employee." });
+  } finally {
+    client.release();
+  }
+});
+
+router.patch("/employees/:id/status", requireAuth, requireRole(ADMIN_ONLY), async (req, res): Promise<void> => {
+  const employeeCode = text(req.params.id);
+  const normalizedStatus = normalizeStatus(req.body?.status);
+
+  if (!employeeCode) {
+    res.status(400).json({ error: "Employee ID is required." });
+    return;
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const empResult = await client.query<{ user_id: string }>(
+      "SELECT user_id FROM employees WHERE employee_code = $1 FOR UPDATE",
+      [employeeCode]
+    );
+    if (!empResult.rows[0]) {
+      await client.query("ROLLBACK");
+      res.status(404).json({ error: "Employee not found." });
+      return;
+    }
+    const userId = empResult.rows[0].user_id;
+
+    await client.query(
+      "UPDATE employees SET status = $1, updated_by = $2, updated_at = NOW() WHERE employee_code = $3",
+      [normalizedStatus, req.authUser!.userId, employeeCode]
+    );
+    await client.query(
+      "UPDATE users SET status = $1::user_status, updated_at = NOW() WHERE user_id = $2",
+      [authStatus(normalizedStatus), userId]
+    );
+
+    await client.query("COMMIT");
+
+    await logAuditAction(
+      req.authUser!.userId,
+      "UPDATE_STATUS",
+      "employee",
+      employeeCode,
+      { status: normalizedStatus }
+    );
+
+    const employees = await readEmployees();
+    const updated = employees.find((e) => e.id === employeeCode);
+    res.json({ ok: true, employee: updated });
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    req.log?.error({ err }, "Failed to update employee status");
+    res.status(500).json({ error: "Failed to update employee status." });
+  } finally {
+    client.release();
+  }
+});
+
+router.patch("/employees/:id/resignation", requireAuth, requireRole(ADMIN_ONLY), async (req, res): Promise<void> => {
+  const employeeCode = text(req.params.id);
+  const isResigned = Boolean(req.body?.isResigned ?? req.body?.is_resigned ?? true);
+  const resignedDate = optionalDate(req.body?.resignedDate ?? req.body?.resigned_date) || (isResigned ? new Date().toISOString().slice(0, 10) : null);
+
+  if (!employeeCode) {
+    res.status(400).json({ error: "Employee ID is required." });
+    return;
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const empResult = await client.query<{ user_id: string }>(
+      "SELECT user_id FROM employees WHERE employee_code = $1 FOR UPDATE",
+      [employeeCode]
+    );
+    if (!empResult.rows[0]) {
+      await client.query("ROLLBACK");
+      res.status(404).json({ error: "Employee not found." });
+      return;
+    }
+    const userId = empResult.rows[0].user_id;
+
+    const newStatus = isResigned ? "Resigned" : "Active";
+
+    await client.query(
+      `UPDATE employees
+       SET is_resigned = $1, resigned_date = $2::date, status = $3, updated_by = $4, updated_at = NOW()
+       WHERE employee_code = $5`,
+      [isResigned, resignedDate, newStatus, req.authUser!.userId, employeeCode]
+    );
+    await client.query(
+      "UPDATE users SET status = $1::user_status, updated_at = NOW() WHERE user_id = $2",
+      [authStatus(newStatus), userId]
+    );
+
+    await client.query("COMMIT");
+
+    await logAuditAction(
+      req.authUser!.userId,
+      "UPDATE_RESIGNATION",
+      "employee",
+      employeeCode,
+      { isResigned, resignedDate, status: newStatus }
+    );
+
+    const employees = await readEmployees();
+    const updated = employees.find((e) => e.id === employeeCode);
+    res.json({ ok: true, employee: updated });
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    req.log?.error({ err }, "Failed to update employee resignation");
+    res.status(500).json({ error: "Failed to update employee resignation status." });
   } finally {
     client.release();
   }

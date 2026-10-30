@@ -28,7 +28,7 @@ const FAQS = [
   { category: "Leave", q: "How do I apply for leave?", a: "Navigate to 'Apply Leave' in the sidebar. Select your leave type, enter start/end dates, write your reason, and click Submit. Your manager will be notified and will approve or reject the request." },
   { category: "Performance", q: "Where can I view my performance score?", a: "Go to your Intern Dashboard or the Performance Management page. Your score is calculated across 8 metrics: Attendance, Tasks, Communication, Discipline, Learning, Innovation, Leadership, and Collaboration." },
   { category: "Shifts", q: "How do I request a shift change?", a: "Open Shift Management and click 'Request Shift Change'. Choose your preferred shift, set the effective date, and submit a reason. Your Specialist will review within 24 hours." },
-  { category: "Reports", q: "Can I export my performance report?", a: "Yes — go to Reports & Analytics, select 'Performance Report', set your date range and department filters, then click the 'Export PDF' button at the top right." },
+  { category: "Reports", q: "Can I export my performance report?", a: "Yes - go to Reports & Analysis, select 'Performance Report', set your date range and department filters, then click the 'Export PDF' button at the top right." },
   { category: "Tasks", q: "How do I update a task status?", a: "Visit Task Management and switch to Kanban view. Drag cards between columns (To Do → In Progress → Review → Completed) to update status. In List view, you can also filter by status." },
   { category: "Notifications", q: "Why am I not receiving notifications?", a: "Check your Notifications page and ensure all categories are toggled on in Settings → Notifications. The bell icon in the top bar always shows the real-time unread count." },
   { category: "Account", q: "How do I update my profile information?", a: "Go to Settings from the sidebar. Update your name, email, department, and profile picture in the Profile section, then click Save Changes." },
@@ -43,8 +43,8 @@ const KB_ARTICLES = [
   { id: 4, title: "Task Management & Kanban Board", category: "Tasks", tags: ["kanban", "status", "priority"], views: 156, content: "How to use the Kanban board to manage your tasks. Learn to move tasks across columns, set priorities, and track deadlines effectively." },
   { id: 5, title: "Shift Management Guide", category: "Shifts", tags: ["schedule", "shift-change", "approve"], views: 98, content: "How to view your assigned shifts, request shift changes, and get approvals from your Specialist. Includes rules around shift swap policies." },
   { id: 6, title: "Notification Settings & Preferences", category: "Notifications", tags: ["alerts", "email", "settings"], views: 143, content: "Customize which notifications you receive and how. Control alerts for tasks, leave updates, performance reviews, and system announcements." },
-  { id: 7, title: "Exporting Reports & Analytics", category: "Reports", tags: ["export", "pdf", "analytics"], views: 87, content: "Learn how to generate and export attendance, performance, task completion, and program completion reports in PDF or Excel formats." },
-  { id: 8, title: "Role-Based Access Explained", category: "Account", tags: ["admin", "employee", "intern", "roles"], views: 201, content: "Understand what each role (Admin, Employee, Intern) can access in the system. Includes a complete feature matrix and permission guide." },
+  { id: 7, title: "Exporting Reports & Analysis", category: "Reports", tags: ["export", "pdf", "analysis"], views: 87, content: "Learn how to generate and export attendance, performance, task completion, and program completion reports in PDF or Excel formats." },
+  { id: 8, title: "Role-Based Access Explained", category: "Account", tags: ["admin", "employee", "intern", "roles"], views: 201, content: "Understand what each role (Admin, Resource, Intern) can access in the system. Includes a complete feature matrix and permission guide." },
 ];
 
 const TUTORIALS = [
@@ -666,7 +666,7 @@ export default function HelpCenter() {
                 If you find information that's outdated or unclear, please submit a support ticket and we'll update the documentation.
               </p>
               <div className="flex flex-wrap gap-1.5 pt-2 border-t">
-                {selectedArticle.tags.map(t => <Badge key={t} variant="outline" className="gap-1 text-xs"><Tag size={10} />{t}</Badge>)}
+                {selectedArticle.tags.map(t => <Badge key={t} variant="outline" className="gap-1 text-xs"><Tag size={10} />{t.toLowerCase() === "employee" ? "resource" : t}</Badge>)}
               </div>
               <div className="bg-primary/5 border border-primary/10 rounded-lg p-4 text-sm">
                 <p className="font-semibold mb-1">Was this article helpful?</p>
@@ -702,7 +702,7 @@ export default function HelpCenter() {
                           <p className="font-semibold text-sm group-hover:text-primary transition-colors">{article.title}</p>
                           <p className="text-xs text-muted-foreground mt-1 line-clamp-2">{article.content}</p>
                           <div className="flex gap-2 mt-2 flex-wrap">
-                            {article.tags.map(t => <span key={t} className="text-[10px] bg-muted px-1.5 py-0.5 rounded-full text-muted-foreground">{t}</span>)}
+                            {article.tags.map(t => <span key={t} className="text-[10px] bg-muted px-1.5 py-0.5 rounded-full text-muted-foreground">{t.toLowerCase() === "employee" ? "resource" : t}</span>)}
                           </div>
                         </div>
                         <div className="flex flex-col items-end gap-1 shrink-0">

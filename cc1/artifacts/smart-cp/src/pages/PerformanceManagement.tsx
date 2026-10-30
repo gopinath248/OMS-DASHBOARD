@@ -146,7 +146,7 @@ export default function PerformanceManagement() {
             <SelectTrigger className="w-full sm:w-[150px]"><SelectValue placeholder="Group" /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All people</SelectItem>
-              <SelectItem value="Employee">Employees</SelectItem>
+              <SelectItem value="Employee">Resources</SelectItem>
               <SelectItem value="Intern">Interns</SelectItem>
             </SelectContent>
           </Select>
@@ -154,7 +154,7 @@ export default function PerformanceManagement() {
             <SelectTrigger className="w-full sm:w-[260px]"><SelectValue placeholder="Select person" /></SelectTrigger>
             <SelectContent className="max-h-72">
               {visiblePeople.map(person => (
-                <SelectItem key={person.id} value={person.id}>{person.name} — {person.type}</SelectItem>
+                <SelectItem key={person.id} value={person.id}>{person.name} — {person.type === "Employee" ? "Resource" : person.type}</SelectItem>
               ))}
             </SelectContent>
           </Select>
@@ -184,7 +184,7 @@ export default function PerformanceManagement() {
             <CardHeader className="flex flex-row items-center justify-between">
               <div>
                 <CardTitle>{selectedPerson.name}</CardTitle>
-                <p className="mt-1 text-sm text-muted-foreground">{selectedPerson.role} · {selectedPerson.type} · {selectedPerson.id}</p>
+                <p className="mt-1 text-sm text-muted-foreground">{selectedPerson.role} · {selectedPerson.type === "Employee" ? "Resource" : selectedPerson.type} · {selectedPerson.id}</p>
               </div>
               <Badge variant="outline">{selectedTasks.length ? "Task data available" : "No task data available yet"}</Badge>
             </CardHeader>

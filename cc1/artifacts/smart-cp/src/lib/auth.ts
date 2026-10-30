@@ -1,3 +1,5 @@
+import { toResourceTerminology } from "@/lib/terminology";
+
 export type AuthRole = "ADMIN" | "EMPLOYEE" | "INTERN" | "HR" | "MANAGER";
 export type NavigationRole = "admin" | "employee" | "intern" | "hr" | "manager";
 
@@ -8,6 +10,7 @@ export interface AuthUser {
   role: AuthRole;
   status: "Active" | "Inactive";
   avatarUrl?: string | null;
+  phone?: string;
   designation?: string;
   mustChangePassword?: boolean;
   createdAt: string;
@@ -235,7 +238,7 @@ export async function loginWithCredentials(userId: string, password: string): Pr
   const payload = (await response.json().catch(() => null)) as LoginPayload;
 
   if (!response.ok || !payload?.token || !payload.user) {
-    throw new Error(payload?.message ?? payload?.error ?? "Invalid User ID or password.");
+    throw new Error(toResourceTerminology(payload?.message ?? payload?.error ?? "Invalid User ID or password."));
   }
 
   const role = normalizeAuthRole(payload.user.role);
@@ -268,8 +271,81 @@ export async function updatePassword(currentPassword: string, newPassword: strin
 
   if (!response.ok) {
     const payload = (await response.json().catch(() => null)) as { error?: string; message?: string } | null;
-    throw new Error(payload?.message ?? payload?.error ?? "Unable to update password.");
+    throw new Error(toResourceTerminology(payload?.message ?? payload?.error ?? "Unable to update password."));
   }
+}
+
+export async function requestPasswordReset(identifier: string): Promise<string> {
+  const response = await fetch("/api/auth/password/forgot", {
+    method: "POST",
+    headers: { "Content-Type": "application/json; charset=utf-8" },
+    body: JSON.stringify({ email: identifier }),
+  }).catch(() => null);
+
+  if (!response) {
+    throw new Error("Unable to connect to the backend. Please try again.");
+  }
+
+  const payload = (await response.json().catch(() => null)) as { message?: string; error?: string } | null;
+  if (!response.ok) {
+    throw new Error(toResourceTerminology(payload?.message ?? payload?.error ?? "Unable to request password reset."));
+  }
+
+  return toResourceTerminology(payload?.message ?? "If the account exists, password reset instructions have been sent.");
+}
+
+export async function resetPassword(token: string, newPassword: string): Promise<string> {
+  const response = await fetch("/api/auth/password/reset", {
+    method: "POST",
+    headers: { "Content-Type": "application/json; charset=utf-8" },
+    body: JSON.stringify({ token, newPassword }),
+  }).catch(() => null);
+
+  if (!response) {
+    throw new Error("Unable to connect to the backend. Please try again.");
+  }
+
+  const payload = (await response.json().catch(() => null)) as { message?: string; error?: string } | null;
+  if (!response.ok) {
+    throw new Error(toResourceTerminology(payload?.message ?? payload?.error ?? "Unable to reset password."));
+  }
+
+  return toResourceTerminology(payload?.message ?? "Password has been reset. Please sign in with the new password.");
+}
+
+export async function updateProfile(profile: {
+  fullName: string;
+  phone?: string;
+}): Promise<AuthUser> {
+  const session = getAuthSession();
+  if (!session) throw new Error("Your session has expired. Please log in again.");
+
+  const response = await fetch("/api/auth/profile", {
+    method: "PATCH",
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      Authorization: `Bearer ${session.token}`,
+    },
+    body: JSON.stringify(profile),
+  }).catch(() => null);
+
+  if (!response) {
+    throw new Error("Unable to connect to the backend. Please try again.");
+  }
+
+  const payload = (await response.json().catch(() => null)) as { token?: string; user?: AuthUser; error?: string; message?: string } | null;
+  if (!response.ok || !payload?.user) {
+    throw new Error(toResourceTerminology(payload?.message ?? payload?.error ?? "Unable to update profile."));
+  }
+
+  const role = normalizeAuthRole(payload.user.role);
+  if (!role) {
+    throw new Error("Your account role is not supported by this application.");
+  }
+
+  const user = { ...payload.user, role };
+  saveAuthSession({ token: payload.token ?? session.token, user });
+  return user;
 }
 
 export async function uploadAvatar(file: File): Promise<AuthUser> {
@@ -293,7 +369,7 @@ export async function uploadAvatar(file: File): Promise<AuthUser> {
 
   const payload = (await response.json().catch(() => null)) as { user?: AuthUser; error?: string; message?: string } | null;
   if (!response.ok || !payload?.user) {
-    throw new Error(payload?.message ?? payload?.error ?? "Unable to upload avatar.");
+    throw new Error(toResourceTerminology(payload?.message ?? payload?.error ?? "Unable to upload avatar."));
   }
 
   const role = normalizeAuthRole(payload.user.role);
@@ -323,7 +399,7 @@ export async function removeAvatar(): Promise<AuthUser> {
 
   const payload = (await response.json().catch(() => null)) as { user?: AuthUser; error?: string; message?: string } | null;
   if (!response.ok || !payload?.user) {
-    throw new Error(payload?.message ?? payload?.error ?? "Unable to remove avatar.");
+    throw new Error(toResourceTerminology(payload?.message ?? payload?.error ?? "Unable to remove avatar."));
   }
 
   const role = normalizeAuthRole(payload.user.role);

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Link, useLocation } from "wouter";
 import {
   FolderOpen, Plus, Search, Filter, Calendar, User, FileText,
@@ -20,6 +20,7 @@ import {
   Project, ProjectStatus, ProjectCategory
 } from "@/data/mockData";
 import { getAuthSession, roleToNavigationRole } from "@/lib/auth";
+import { apiJson } from "@/lib/api";
 
 const STATUS_CONFIG: Record<ProjectStatus, { color: string; icon: React.ElementType; bg: string }> = {
   Active:    { color: "text-green-700",  bg: "bg-green-100",  icon: CheckCircle2 },
@@ -342,7 +343,7 @@ function StudentProjectsView({ allProjects, internId }: { allProjects: Project[]
   const completedPlans = allProjects.filter(p => p.status === "Completed");
 
   const kpis = [
-    { label: "My Active Projects", value: myActiveProjects.length, icon: FolderOpen, color: "text-blue-500", bg: "bg-blue-50" },
+    { label: "My Active Sprints", value: myActiveProjects.length, icon: FolderOpen, color: "text-blue-500", bg: "bg-blue-50" },
     { label: "All Active Plans", value: activePlans.length, icon: TrendingUp, color: "text-green-600", bg: "bg-green-50" },
     { label: "Completed Plans", value: completedPlans.length, icon: CheckCircle2, color: "text-indigo-600", bg: "bg-indigo-50" },
   ];
@@ -350,7 +351,7 @@ function StudentProjectsView({ allProjects, internId }: { allProjects: Project[]
   return (
     <div className="space-y-8">
       <div>
-        <h1 className="text-3xl font-bold tracking-tight">My Project Repository</h1>
+        <h1 className="text-3xl font-bold tracking-tight">My Sprints Repository</h1>
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -370,7 +371,7 @@ function StudentProjectsView({ allProjects, internId }: { allProjects: Project[]
       <section>
         <div className="flex items-center gap-3 mb-4">
           <div className="w-1 h-6 bg-blue-500 rounded-full" />
-          <h2 className="text-xl font-bold">Active Projects</h2>
+          <h2 className="text-xl font-bold">Active Sprints</h2>
           <Badge variant="secondary">{myActiveProjects.length}</Badge>
         </div>
         {myActiveProjects.length === 0 ? (
@@ -508,6 +509,25 @@ export default function Projects() {
   const [filterCategory, setFilterCategory] = useState<ProjectCategory | "All">("All");
   const [showFilters, setShowFilters] = useState(false);
   const [showAddDialog, setShowAddDialog] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    const fetchProjects = () => {
+      apiJson<{ projects: Project[] }>("/projects")
+        .then(res => {
+          if (!cancelled && res?.projects && res.projects.length > 0) {
+            setAllProjects(res.projects);
+          }
+        })
+        .catch(() => {});
+    };
+    fetchProjects();
+    window.addEventListener("project:updated", fetchProjects);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("project:updated", fetchProjects);
+    };
+  }, []);
 
   const employeeRecord = staff.find(employee => employee.userId === session?.user.userId);
   const accessibleProjects = role === "employee" && employeeRecord

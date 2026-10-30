@@ -26,6 +26,8 @@ import { motion } from "framer-motion";
 
 type SalaryRecord = {
   id: string;
+  resourceId: string;
+  resourceCode: string;
   source: string;
   userId: string | null;
   name: string;
@@ -123,8 +125,8 @@ async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
 
 function inr(amount: number): string {
   return "\u20b9" + new Intl.NumberFormat("en-IN", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0,
   }).format(Number.isFinite(amount) ? amount : 0);
 }
 
@@ -255,12 +257,12 @@ function SalaryCalculationDialog({
           <div className="grid grid-cols-1 md:grid-cols-[1fr_auto] gap-3">
             <Select value={employeeId} onValueChange={(value) => { setEmployeeId(value); setCalculation(null); setExistingSalary(false); }}>
               <SelectTrigger>
-                <SelectValue placeholder="Select employee" />
+                <SelectValue placeholder="Select resource" />
               </SelectTrigger>
               <SelectContent>
                 {records.map((record) => (
                   <SelectItem key={record.id} value={record.id}>
-                    {record.name} - {record.id}
+                    {record.name} - {record.resourceCode || "—"} ({record.resourceId || "—"})
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -271,9 +273,10 @@ function SalaryCalculationDialog({
           </div>
 
           {selected && (
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-3 rounded-md border bg-muted/20 p-4 text-sm">
-              <div><span className="text-muted-foreground block">Employee</span><span className="font-semibold">{selected.name}</span></div>
-              <div><span className="text-muted-foreground block">Employee ID</span><span className="font-mono font-semibold">{selected.id}</span></div>
+            <div className="grid grid-cols-1 md:grid-cols-5 gap-3 rounded-md border bg-muted/20 p-4 text-sm">
+              <div><span className="text-muted-foreground block">Resource</span><span className="font-semibold">{selected.name}</span></div>
+              <div><span className="text-muted-foreground block">ID</span><span className="font-mono font-semibold">{selected.resourceCode || "—"}</span></div>
+              <div><span className="text-muted-foreground block">Organization Resource ID</span><span className="font-mono font-semibold">{selected.resourceId || "—"}</span></div>
               <div><span className="text-muted-foreground block">Department</span><span className="font-semibold">{selected.department}</span></div>
               <div><span className="text-muted-foreground block">Designation</span><span className="font-semibold">{selected.designation}</span></div>
             </div>
@@ -284,7 +287,7 @@ function SalaryCalculationDialog({
               <AlertCircle size={16} className="mt-0.5 shrink-0" />
               <div>
                 <p className="font-semibold">Existing Salary Found</p>
-                <p>This employee already has a salary record for this month. Use Update only after review.</p>
+                <p>This resource already has a salary record for this month. Use Update only after review.</p>
               </div>
             </div>
           )}
@@ -358,7 +361,7 @@ function SalaryCalculationDialog({
             </div>
           ) : (
             <div className="rounded-md border border-dashed py-12 text-center text-sm text-muted-foreground">
-              Select an employee and click Calculate to review trusted backend salary details.
+              Select a resource and click Calculate to review trusted backend salary details.
             </div>
           )}
         </div>
@@ -418,6 +421,7 @@ export default function SalaryManagement() {
         !q ||
         record.name.toLowerCase().includes(q) ||
         record.id.toLowerCase().includes(q) ||
+        record.resourceId.toLowerCase().includes(q) ||
         record.designation.toLowerCase().includes(q) ||
         record.department.toLowerCase().includes(q) ||
         record.status.toLowerCase().includes(q);
@@ -428,18 +432,19 @@ export default function SalaryManagement() {
     .sort((a, b) => sortAsc ? a.netSalary - b.netSalary : b.netSalary - a.netSalary);
 
   const exportSalaryReport = () => {
-    const header = ["ID", "Name", "Department", "Designation", "Monthly Salary", "Gross Salary", "Paid Leave", "Unpaid Leave", "Leave Deduction", "Net Salary", "Assigned"];
+    const header = ["ID", "Organization Resource ID", "Name", "Department", "Designation", "Monthly Salary", "Gross Salary", "Paid Leave", "Unpaid Leave", "Leave Deduction", "Net Salary", "Assigned"];
     const rows = records.map((record) => [
-      record.id,
+      record.resourceCode || "",
+      record.resourceId || "",
       record.name,
       record.department,
       record.designation,
-      record.monthlySalary,
-      record.grossSalary,
+      inr(record.monthlySalary),
+      inr(record.grossSalary),
       record.paidLeaveDays,
       record.unpaidLeaveDays,
       record.leaveDeduction,
-      record.netSalary,
+      inr(record.netSalary),
       record.assignment.exists ? "Yes" : "No",
     ]);
     downloadTextFile(`CODE-CORE-Salary-${month}.csv`, [header, ...rows].map((row) => row.map(csvEscape).join(",")).join("\n"));
@@ -480,7 +485,7 @@ export default function SalaryManagement() {
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {[
-          { label: "Total Net Salary", value: inr(summary.totalMonthlySalary), sub: `${summary.employeeCount} employees`, icon: IndianRupee, color: "text-green-600", bg: "bg-green-100" },
+          { label: "Total Net Salary", value: inr(summary.totalMonthlySalary), sub: `${summary.employeeCount} resources`, icon: IndianRupee, color: "text-green-600", bg: "bg-green-100" },
           { label: "Average Net Salary", value: inr(summary.avgMonthlySalary), sub: "Current month", icon: TrendingUp, color: "text-blue-600", bg: "bg-blue-100" },
           { label: "Assigned", value: `${summary.assignedCount} / ${summary.employeeCount}`, sub: `${summary.pendingCount} pending`, icon: Users, color: "text-purple-600", bg: "bg-purple-100" },
         ].map((stat, index) => (
@@ -504,11 +509,11 @@ export default function SalaryManagement() {
       <Card className="border shadow-sm">
         <CardHeader className="border-b bg-muted/20 py-3 px-5">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <CardTitle className="text-sm font-semibold">Employee Salary Records</CardTitle>
+            <CardTitle className="text-sm font-semibold">Resource Salary Records</CardTitle>
             <div className="flex flex-col sm:flex-row gap-2 w-full lg:w-auto">
               <div className="relative flex-1 sm:w-56">
                 <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
-                <Input placeholder="Search employees..." className="pl-9 h-8 text-sm" value={search} onChange={(event) => setSearch(event.target.value)} />
+                <Input placeholder="Search resources..." className="pl-9 h-8 text-sm" value={search} onChange={(event) => setSearch(event.target.value)} />
               </div>
               <Select value={statusFilter} onValueChange={setStatusFilter}>
                 <SelectTrigger className="h-8 text-xs sm:w-36"><SelectValue placeholder="Status" /></SelectTrigger>
@@ -531,7 +536,7 @@ export default function SalaryManagement() {
           <Table>
             <TableHeader className="bg-muted/30">
               <TableRow>
-                <TableHead className="text-xs">Employee</TableHead>
+                <TableHead className="text-xs">Resource</TableHead>
                 <TableHead className="text-xs">Department</TableHead>
                 <TableHead className="text-xs">Designation</TableHead>
                 <TableHead className="text-xs">Monthly Salary</TableHead>
@@ -551,7 +556,7 @@ export default function SalaryManagement() {
               {loading ? (
                 <TableRow><TableCell colSpan={10} className="h-24 text-center text-muted-foreground text-sm">Loading salary data...</TableCell></TableRow>
               ) : filtered.length === 0 ? (
-                <TableRow><TableCell colSpan={10} className="h-24 text-center text-muted-foreground text-sm">No employees found.</TableCell></TableRow>
+                <TableRow><TableCell colSpan={10} className="h-24 text-center text-muted-foreground text-sm">No resources found.</TableCell></TableRow>
               ) : filtered.map((record, index) => (
                 <motion.tr key={record.id} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: index * 0.03 }} className="border-b hover:bg-muted/20 transition-colors">
                   <TableCell>
@@ -564,7 +569,8 @@ export default function SalaryManagement() {
                       </Avatar>
                       <div>
                         <p className="font-medium text-sm leading-tight">{record.name}</p>
-                        <p className="text-[10px] text-muted-foreground">{record.id}</p>
+                        <p className="text-[10px] text-muted-foreground">{record.resourceCode || "—"}</p>
+                        <p className="text-[10px] text-muted-foreground font-mono">{record.resourceId || "—"}</p>
                       </div>
                     </div>
                   </TableCell>
@@ -591,7 +597,7 @@ export default function SalaryManagement() {
           </Table>
         </div>
         <div className="px-5 py-3 border-t bg-muted/10 flex justify-between items-center text-xs text-muted-foreground">
-          <span>Showing {filtered.length} of {records.length} employees</span>
+          <span>Showing {filtered.length} of {records.length} resources</span>
           <span className="font-semibold">Total Net: <span className="text-foreground">{inr(summary.totalMonthlySalary)}</span></span>
         </div>
       </Card>

@@ -2,6 +2,7 @@ import { Router, type IRouter } from "express";
 import { pool } from "@workspace/db";
 import { requireAuth, requireRole } from "../middlewares/auth";
 import { emitToUser } from "../lib/realtime";
+import { resourceCodeFromId } from "../lib/resource-id";
 
 const router: IRouter = Router();
 
@@ -9,6 +10,8 @@ type DbRow = Record<string, unknown>;
 
 type SalaryEmployee = {
   id: string;
+  resourceId: string;
+  resourceCode: string;
   source: string;
   userId: string | null;
   name: string;
@@ -136,7 +139,7 @@ async function readEmployees() {
   const legacySql = legacyStaffExists
     ? `
       UNION ALL
-      SELECT s.id AS employee_id, 'cc1_app_staff' AS employee_source, NULL::text AS user_id,
+      SELECT s.id AS employee_id, NULL::text AS resource_id, 'cc1_app_staff' AS employee_source, NULL::text AS user_id,
              s.name AS full_name, s.email, NULL::text AS avatar_url, NULL::text AS department_name, s.designation,
              s.role, s.status, COALESCE(p.monthly_salary, settings.default_monthly_salary) AS monthly_salary
       FROM cc1_app_staff s
@@ -149,7 +152,7 @@ async function readEmployees() {
     : "";
 
   const result = await pool.query<DbRow>(`
-    SELECT e.employee_code AS employee_id, 'employees' AS employee_source, e.user_id,
+    SELECT e.employee_code AS employee_id, e.resource_id, 'employees' AS employee_source, e.user_id,
            u.full_name, u.email, u.avatar_url, d.name AS department_name, e.designation,
            u.role::text AS role, e.status, COALESCE(p.monthly_salary, settings.default_monthly_salary) AS monthly_salary
     FROM employees e
@@ -163,6 +166,8 @@ async function readEmployees() {
 
   return result.rows.map((row): SalaryEmployee => ({
     id: asString(row.employee_id),
+    resourceId: asString(row.resource_id),
+    resourceCode: row.resource_id ? resourceCodeFromId(asString(row.resource_id)) : "",
     source: asString(row.employee_source, "employees"),
     userId: row.user_id === null || row.user_id === undefined ? null : asString(row.user_id),
     name: asString(row.full_name),

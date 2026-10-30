@@ -1,8 +1,8 @@
 import { useCallback, useState, useRef, useEffect, type MouseEvent as ReactMouseEvent } from "react";
 import {
   Hash, Send, Search, Pin, ChevronDown, ChevronRight,
-  Users, Paperclip, Smile, AtSign, MoreHorizontal, Phone,
-  Video, Megaphone, CalendarDays, FolderOpen,
+  Users, Paperclip, Smile, AtSign, MoreHorizontal,
+  Megaphone, CalendarDays, FolderOpen,
   Kanban, CheckCircle2, MessageSquare, X,
   AlertTriangle, Zap, Info, ArrowLeft, Copy, Check,
 } from "lucide-react";
@@ -122,7 +122,7 @@ const CHANNELS: Channel[] = [
   { id: "channel:announcements",    name: "Announcements",    icon: Megaphone,     unread: 0, description: "Official company announcements and policy updates", members: 0, pinCount: 0 },
   { id: "channel:leave-requests",   name: "Leave Requests",   icon: CalendarDays,  unread: 0, description: "Leave approvals, rejections, and status updates", members: 0 },
   { id: "channel:project-updates",  name: "Project Updates",  icon: FolderOpen,    unread: 0, description: "Project progress, milestones, and blockers", members: 0 },
-  { id: "channel:sprint-updates",   name: "Sprint Updates",   icon: Kanban,        unread: 0, description: "Sprint ceremonies, stories, and velocity tracking", members: 0 },
+  { id: "channel:sprint-updates",   name: "Sprint Updates",   icon: Kanban,        unread: 0, description: "Sprint ceremonies, tickets, and velocity tracking", members: 0 },
   { id: "channel:general",          name: "General",          icon: Hash,          unread: 0, description: "General discussion, water-cooler chats", members: 0 },
   { id: "channel:hr-updates",       name: "HR Updates",       icon: Users,         unread: 0, description: "HR policies, onboarding, performance news", members: 0 },
   { id: "channel:task-completions", name: "Task Completions", icon: CheckCircle2,  unread: 0, description: "Task done notifications and recognition", members: 0 },
@@ -177,12 +177,16 @@ function avatarBg(role: "Admin" | "Employee" | "Intern") {
   return map[role];
 }
 
+function displayRole(role: "Admin" | "Employee" | "Intern") {
+  return role === "Employee" ? "Resource" : role;
+}
+
 function getRoleInfo() {
   const session = getAuthSession();
   const r: NavigationRole = session ? roleToNavigationRole(session.user.role) : "intern";
-  const label     = r === "intern" ? "Intern" : r === "employee" ? "Employee" : "Admin";
+  const label     = r === "intern" ? "Intern" : r === "employee" ? "Resource" : "Admin";
   const msgRole   = r === "intern" ? "Intern" : r === "employee" ? "Employee" : "Admin";
-  const msgUser   = session?.user.fullName ?? (r === "intern" ? "Intern User" : r === "employee" ? "Employee User" : "Admin");
+  const msgUser   = session?.user.fullName ?? (r === "intern" ? "Intern User" : r === "employee" ? "Resource User" : "Admin");
   const userId    = session?.user.userId ?? "";
   const msgAvatar = session?.user.fullName
     .split(/\s+/)
@@ -250,9 +254,11 @@ interface MessageBubbleProps {
   msg: ChatMessage;
   onReact: (msgId: string, emoji: string) => void;
   onCopy: (message: ChatMessage) => Promise<void>;
+  onDelete?: (messageId: string) => void;
+  onForward?: (message: ChatMessage) => void;
   isSelf?: boolean;
 }
-function MessageBubble({ msg, onReact, onCopy, isSelf }: MessageBubbleProps) {
+function MessageBubble({ msg, onReact, onCopy, onDelete, onForward, isSelf }: MessageBubbleProps) {
   const [showActions, setShowActions] = useState(false);
   const [showMore, setShowMore] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -289,7 +295,7 @@ function MessageBubble({ msg, onReact, onCopy, isSelf }: MessageBubbleProps) {
 
         <div className={cn("flex items-baseline gap-2 mb-1", isSelf && "flex-row-reverse")}>
           <span className="font-semibold text-sm">{msg.user}</span>
-          <span className={cn("text-[9px] font-bold px-1.5 py-0.5 rounded-full", roleBadge(msg.role))}>{msg.role}</span>
+          <span className={cn("text-[9px] font-bold px-1.5 py-0.5 rounded-full", roleBadge(msg.role))}>{displayRole(msg.role)}</span>
           <span className="text-[10px] text-muted-foreground">{msg.time}</span>
           {msg.pinned && <Pin size={10} className="text-amber-500" />}
         </div>
@@ -362,7 +368,7 @@ function MessageBubble({ msg, onReact, onCopy, isSelf }: MessageBubbleProps) {
                 <MoreHorizontal size={14} />
               </button>
               {showMore && (
-                <div className="absolute right-0 top-7 z-20 min-w-28 rounded-lg border bg-popover p-1 text-popover-foreground shadow-md">
+                <div className="absolute right-0 top-7 z-20 min-w-36 rounded-lg border bg-popover p-1 text-popover-foreground shadow-md">
                   <button
                     onClick={copyMessage}
                     className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-muted"
@@ -370,6 +376,24 @@ function MessageBubble({ msg, onReact, onCopy, isSelf }: MessageBubbleProps) {
                     {copied ? <Check size={13} className="text-green-600" /> : <Copy size={13} />}
                     {copied ? "Copied" : "Copy"}
                   </button>
+                  {onForward && (
+                    <button
+                      onClick={() => { setShowMore(false); onForward(msg); }}
+                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-muted"
+                    >
+                      <Send size={13} className="text-blue-500" />
+                      Forward
+                    </button>
+                  )}
+                  {onDelete && (
+                    <button
+                      onClick={() => { setShowMore(false); onDelete(msg.id); }}
+                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-destructive hover:bg-destructive/10"
+                    >
+                      <X size={13} className="text-destructive" />
+                      Delete for everyone
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -405,15 +429,11 @@ export default function CommandCenter({ unreadCount = 0 }: { unreadCount?: numbe
   const [showComposerMore, setShowComposerMore] = useState(false);
   const [selectedAttachment, setSelectedAttachment] = useState<ChatAttachment | null>(null);
   const [conversationMembers, setConversationMembers] = useState<Record<string, DmUser[]>>({});
-  const [activeCall, setActiveCall] = useState<{ mode: "phone" | "video"; name: string } | null>(null);
-  const [callError, setCallError] = useState("");
   const [leftPanelWidth, setLeftPanelWidth] = useState(LEFT_PANEL_DEFAULT_WIDTH);
   const chatShellRef                        = useRef<HTMLDivElement>(null);
   const scrollRef                           = useRef<HTMLDivElement>(null);
   const inputRef                            = useRef<HTMLTextAreaElement>(null);
   const fileInputRef                        = useRef<HTMLInputElement>(null);
-  const mediaStreamRef                      = useRef<MediaStream | null>(null);
-  const videoRef                            = useRef<HTMLVideoElement>(null);
   const requestedConversationId             = useRef(new URLSearchParams(window.location.search).get("conversation"));
   const countedUnreadMessageIds             = useRef<Set<string>>(new Set());
 
@@ -708,12 +728,6 @@ export default function CommandCenter({ unreadCount = 0 }: { unreadCount?: numbe
     };
   }, [activeConversationId, conversationMembers]);
 
-  useEffect(() => {
-    if (videoRef.current && mediaStreamRef.current) {
-      videoRef.current.srcObject = mediaStreamRef.current;
-    }
-  }, [activeCall]);
-
   const insertComposerText = useCallback((text: string) => {
     const input = inputRef.current;
     const start = input?.selectionStart ?? msgInput.length;
@@ -754,45 +768,6 @@ export default function CommandCenter({ unreadCount = 0 }: { unreadCount?: numbe
       lastModified: file.lastModified,
     });
     event.target.value = "";
-  };
-
-  const stopActiveCall = () => {
-    mediaStreamRef.current?.getTracks().forEach(track => track.stop());
-    mediaStreamRef.current = null;
-    setActiveCall(null);
-  };
-
-  useEffect(() => {
-    return () => {
-      mediaStreamRef.current?.getTracks().forEach(track => track.stop());
-    };
-  }, []);
-
-  const startCall = async (mode: "phone" | "video") => {
-    if (!currentDm) return;
-    setCallError("");
-
-    if (mode === "phone" && currentDm.phone) {
-      window.location.href = `tel:${currentDm.phone}`;
-      return;
-    }
-
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setCallError("Calls are not supported by this browser.");
-      return;
-    }
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
-        video: mode === "video",
-      });
-      mediaStreamRef.current = stream;
-      setActiveCall({ mode, name: currentDm.name });
-    } catch (error) {
-      console.error("Chat call failed", error);
-      setCallError("Unable to start the call from this browser.");
-    }
   };
 
   const handleSend = async () => {
@@ -981,7 +956,7 @@ export default function CommandCenter({ unreadCount = 0 }: { unreadCount?: numbe
                         <div className="flex-1 min-w-0 text-left">
                           <div className="flex items-center justify-between">
                             <span className={cn("text-sm font-semibold truncate", isActive ? "text-primary" : "text-foreground")}>
-                              #{ch.name}
+                              {ch.name}
                             </span>
                             <span className="text-[10px] text-muted-foreground shrink-0 ml-1">{lastChannelTime(ch.id)}</span>
                           </div>
@@ -1104,7 +1079,7 @@ export default function CommandCenter({ unreadCount = 0 }: { unreadCount?: numbe
                 </div>
                 <div>
                   <p className="font-bold text-sm leading-tight">{currentDm?.name}</p>
-                  <p className="text-[11px] text-muted-foreground capitalize">{currentDm?.status} · {currentDm?.role}</p>
+                  <p className="text-[11px] text-muted-foreground capitalize">{currentDm?.status} · {currentDm?.role && displayRole(currentDm.role)}</p>
                 </div>
               </>
             ) : (
@@ -1113,7 +1088,7 @@ export default function CommandCenter({ unreadCount = 0 }: { unreadCount?: numbe
                   {currentChannel && <currentChannel.icon size={16} />}
                 </div>
                 <div>
-                  <p className="font-bold text-sm leading-tight">#{currentChannel?.name}</p>
+                  <p className="font-bold text-sm leading-tight">{currentChannel?.name}</p>
                   <p className="text-[11px] text-muted-foreground">{currentChannel?.members} members{pinnedMessages.length > 0 ? ` · ${pinnedMessages.length} pinned` : ""}</p>
                 </div>
               </>
@@ -1121,61 +1096,11 @@ export default function CommandCenter({ unreadCount = 0 }: { unreadCount?: numbe
           </div>
 
           <div className="flex items-center gap-1">
-            {activeDm && (
-              <>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-8 w-8 rounded-lg"
-                  onClick={() => startCall("phone")}
-                  title="Phone call"
-                >
-                  <Phone size={15} />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-8 w-8 rounded-lg"
-                  onClick={() => startCall("video")}
-                  title="Video call"
-                >
-                  <Video size={15} />
-                </Button>
-              </>
-            )}
             <Button variant="ghost" size="icon" className="h-8 w-8 rounded-lg" onClick={() => setShowRightPanel(v => !v)}>
               <Info size={15} className={showRightPanel ? "text-primary" : ""} />
             </Button>
           </div>
         </div>
-
-        {(activeCall || callError) && (
-          <div className="border-b bg-muted/40 px-4 py-2 text-xs">
-            {activeCall ? (
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex min-w-0 items-center gap-2">
-                  {activeCall.mode === "video" ? <Video size={14} className="text-primary" /> : <Phone size={14} className="text-primary" />}
-                  <span className="truncate font-medium">
-                    {activeCall.mode === "video" ? "Video call" : "Phone call"} with {activeCall.name}
-                  </span>
-                </div>
-                <Button variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={stopActiveCall}>
-                  End
-                </Button>
-              </div>
-            ) : (
-              <div className="flex items-center justify-between gap-3 text-destructive">
-                <span>{callError}</span>
-                <button onClick={() => setCallError("")} className="rounded p-1 hover:bg-muted">
-                  <X size={12} />
-                </button>
-              </div>
-            )}
-            {activeCall?.mode === "video" && (
-              <video ref={videoRef} autoPlay muted playsInline className="mt-2 h-28 w-44 rounded-lg bg-black object-cover" />
-            )}
-          </div>
-        )}
 
         {/* Channel description banner */}
         {!activeDm && currentChannel && (
@@ -1230,7 +1155,7 @@ export default function CommandCenter({ unreadCount = 0 }: { unreadCount?: numbe
           <div className="relative flex min-w-0 items-end gap-2 bg-muted/60 rounded-2xl px-4 py-2.5 border border-border/60">
             <Textarea
               ref={inputRef}
-              placeholder={activeDm ? `Message ${currentDm?.name}…` : `Message #${currentChannel?.name}…`}
+              placeholder={activeDm ? `Message ${currentDm?.name}…` : `Message ${currentChannel?.name}…`}
               value={msgInput}
               onChange={e => setMsgInput(e.target.value)}
               onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(); } }}
@@ -1325,7 +1250,7 @@ export default function CommandCenter({ unreadCount = 0 }: { unreadCount?: numbe
                       <AvatarFallback className={cn("text-[9px] font-bold", avatarBg(member.role))}>{member.avatar}</AvatarFallback>
                     </Avatar>
                     <span className="min-w-0 flex-1 truncate text-xs font-medium">{member.name}</span>
-                    <span className="text-[10px] text-muted-foreground">{member.role}</span>
+                    <span className="text-[10px] text-muted-foreground">{displayRole(member.role)}</span>
                   </button>
                 ))}
               </div>
@@ -1400,7 +1325,7 @@ export default function CommandCenter({ unreadCount = 0 }: { unreadCount?: numbe
                     </div>
                     <p className="font-bold text-sm">{currentDm?.name}</p>
                     <span className={cn("text-[10px] font-semibold px-2 py-0.5 rounded-full", roleBadge(currentDm?.role ?? "Intern"))}>
-                      {currentDm?.role}
+                      {currentDm?.role && displayRole(currentDm.role)}
                     </span>
                     <p className="text-[11px] text-muted-foreground mt-1 capitalize">{currentDm?.status}</p>
                   </>
@@ -1409,7 +1334,7 @@ export default function CommandCenter({ unreadCount = 0 }: { unreadCount?: numbe
                     <div className="h-14 w-14 rounded-full bg-primary flex items-center justify-center mx-auto mb-2">
                       {currentChannel && <currentChannel.icon size={22} className="text-primary-foreground" />}
                     </div>
-                    <p className="font-bold text-sm">#{currentChannel?.name}</p>
+                    <p className="font-bold text-sm">{currentChannel?.name}</p>
                     <p className="text-[11px] text-muted-foreground mt-1">{currentChannel?.members} members</p>
                   </>
                 )}

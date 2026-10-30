@@ -10,6 +10,8 @@ import NotFound from "@/pages/not-found";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { ProtectedRoute } from "@/components/auth/ProtectedRoute";
 import { AUTH_SESSION_CHANGED_EVENT, getAuthSession, type AuthRole } from "@/lib/auth";
+import { APP_DATA_UPDATED_EVENT } from "@/lib/api";
+import { toResourceTerminology } from "@/lib/terminology";
 import { clearAppData, replaceAppData } from "@/data/mockData";
 import { recordChatPresence } from "@/lib/chatPresence";
 import Login from "@/pages/Login";
@@ -148,8 +150,8 @@ function Router({ appDataState, chatUnreadCount }: { appDataState: AppDataState;
       <Route path="/apply-leave">{guarded(INTERN_ONLY, <ApplyLeave />)}</Route>
       <Route path="/projects">{guarded(ALL_ROLES, <Projects />)}</Route>
       <Route path="/projects/:id">{guarded(ALL_ROLES, <ProjectDetail />)}</Route>
-      <Route path="/planway/:tab">{guarded(ADMIN_ONLY, <PlanWay />)}</Route>
-      <Route path="/planway">{guarded(ADMIN_ONLY, <PlanWay />)}</Route>
+      <Route path="/planway/:tab">{guarded(ADMIN_EMPLOYEE_HR_MANAGER, <PlanWay />)}</Route>
+      <Route path="/planway">{guarded(ADMIN_EMPLOYEE_HR_MANAGER, <PlanWay />)}</Route>
       <Route path="/salary">{guarded(ADMIN_ONLY, <SalaryManagement />)}</Route>
       <Route path="/commands">{guarded(ALL_ROLES, <Commands unreadCount={chatUnreadCount} />, true)}</Route>
 
@@ -222,12 +224,13 @@ function App() {
         const payload = await response.json().catch(() => null) as { error?: string; message?: string } | null;
         setAppDataState({
           ready: false,
-          error: payload?.message ?? payload?.error ?? `Dashboard data request failed with status ${response.status}.`,
+          error: toResourceTerminology(payload?.message ?? payload?.error ?? `Dashboard data request failed with status ${response.status}.`),
         });
         return;
       }
 
       replaceAppData(await response.json());
+      window.dispatchEvent(new Event(APP_DATA_UPDATED_EVENT));
       setAppDataState({ ready: true, error: null });
       setDataVersion((version) => version + 1);
     }
@@ -304,6 +307,7 @@ function App() {
         if (!response?.ok) return;
 
         replaceAppData(await response.json());
+        window.dispatchEvent(new Event(APP_DATA_UPDATED_EVENT));
         setAppDataState({ ready: true, error: null });
         setDataVersion((version) => version + 1);
       }, 150);
@@ -315,10 +319,26 @@ function App() {
     source.addEventListener("leave_request_rejected", refreshAppData);
     source.addEventListener("notification_created", refreshAppData);
     source.addEventListener("notification_deleted", refreshAppData);
-    source.addEventListener("task_created", refreshAppData);
-    source.addEventListener("task_updated", refreshAppData);
+    const refreshTaskBoards = () => {
+      window.dispatchEvent(new Event(APP_DATA_UPDATED_EVENT));
+      refreshAppData();
+    };
+    source.addEventListener("task_created", refreshTaskBoards);
+    source.addEventListener("task_updated", refreshTaskBoards);
+    source.addEventListener("task_deleted", refreshTaskBoards);
     source.addEventListener("project_created", refreshAppData);
     source.addEventListener("project_assigned", refreshAppData);
+    source.addEventListener("project_updated", () => {
+      refreshAppData();
+      window.dispatchEvent(new CustomEvent("project:updated"));
+    });
+    source.addEventListener("event_created", refreshAppData);
+    source.addEventListener("event_updated", refreshAppData);
+    source.addEventListener("event_deleted", refreshAppData);
+    source.addEventListener("sprint_updated", refreshAppData);
+    source.addEventListener("message_deleted", (event) => {
+      window.dispatchEvent(new CustomEvent("chat:message_deleted", { detail: (event as MessageEvent).data }));
+    });
     source.addEventListener("presence", (event) => {
       const presence = JSON.parse((event as MessageEvent).data) as { userId?: string; online?: boolean };
       if (!presence.userId) return;
@@ -373,7 +393,7 @@ function App() {
       <ThemeProvider defaultTheme="light" storageKey="smart-cp-theme">
         <TooltipProvider>
           <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
-            <Router appDataState={appDataState} chatUnreadCount={chatUnreadCount} />
+            <Router key={dataVersion} appDataState={appDataState} chatUnreadCount={chatUnreadCount} />
           </WouterRouter>
           {chatPopup && (
             <div className="fixed bottom-5 right-5 z-50 w-[min(360px,calc(100vw-2rem))] overflow-hidden rounded-lg border bg-card shadow-2xl">

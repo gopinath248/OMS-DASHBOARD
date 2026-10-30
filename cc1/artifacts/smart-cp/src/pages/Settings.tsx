@@ -1,9 +1,8 @@
 import { useEffect, useState, useRef } from "react";
-import { User, Palette, Bell, Shield, Check, Monitor, Sun, Moon, Upload, Mail, Phone, IdCard, Briefcase } from "lucide-react";
+import { User, Palette, Shield, Check, Monitor, Sun, Moon, Upload, Mail, Phone, IdCard, Briefcase } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -12,7 +11,7 @@ import { useTheme } from "@/lib/theme-provider";
 import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
-import { getAuthSession, removeAvatar, updatePassword, uploadAvatar } from "@/lib/auth";
+import { getAuthSession, removeAvatar, requestPasswordReset, updatePassword, updateProfile as saveUserProfile, uploadAvatar } from "@/lib/auth";
 
 const BASE_MODES = [
   {
@@ -71,7 +70,6 @@ const BASE_MODES = [
 const TABS = [
   { id: "profile",       label: "Profile",       icon: User },
   { id: "appearance",    label: "Appearance",    icon: Palette },
-  { id: "notifications", label: "Notifications", icon: Bell },
   { id: "security",      label: "Security",      icon: Shield },
 ];
 
@@ -84,13 +82,14 @@ export default function Settings() {
   const [savedAvatarUrl, setSavedAvatarUrl] = useState<string | null>(session?.user.avatarUrl ?? null);
   const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
   const [avatarUploading, setAvatarUploading] = useState(false);
+  const [profileSaving, setProfileSaving] = useState(false);
   const fullName = session?.user.fullName ?? "Admin User";
   const [profile, setProfile] = useState({
     name: fullName,
     userId: session?.user.userId ?? "",
-    designation: session?.user.role ?? "Admin",
+    designation: session?.user.designation ?? session?.user.role ?? "Admin",
     email: session?.user.email ?? "aarthi@cc.local",
-    phone: "",
+    phone: session?.user.phone ?? "",
   });
   const [profileErrors, setProfileErrors] = useState<Partial<Record<keyof typeof profile, string>>>({});
   const [securityForm, setSecurityForm] = useState({
@@ -98,6 +97,9 @@ export default function Settings() {
     newPassword: "",
     confirmPassword: "",
   });
+  const [forgotIdentifier, setForgotIdentifier] = useState(session?.user.email ?? "");
+  const [forgotMessage, setForgotMessage] = useState("");
+  const [forgotLoading, setForgotLoading] = useState(false);
   const [securityError, setSecurityError] = useState("");
   const initials = fullName
     .split(/\s+/)
@@ -123,16 +125,41 @@ export default function Settings() {
     setProfile(prev => ({ ...prev, [key]: e.target.value }));
   };
 
-  const saveProfile = () => {
+  const saveProfile = async () => {
     const errors: Partial<Record<keyof typeof profile, string>> = {};
     if (!profile.name.trim()) errors.name = "Name is required.";
     if (!profile.userId.trim()) errors.userId = "User ID is required.";
     if (!profile.designation.trim()) errors.designation = "Designation is required.";
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(profile.email)) errors.email = "Enter a valid email address.";
-    if (!/^\d{10}$/.test(profile.phone)) errors.phone = "Please enter a valid 10-digit phone number.";
+    if (profile.phone.trim() && !/^\d{10}$/.test(profile.phone)) errors.phone = "Please enter a valid 10-digit phone number.";
     setProfileErrors(errors);
     if (Object.keys(errors).length > 0) return;
-    toast({ title: "Profile saved", description: "Profile details have been updated." });
+    if (!window.confirm("Save these profile changes? Protected fields such as User ID, email, role, and designation will remain unchanged.")) return;
+
+    setProfileSaving(true);
+    try {
+      const updatedUser = await saveUserProfile({
+        fullName: profile.name.trim(),
+        phone: profile.phone.trim(),
+      });
+      setSavedAvatarUrl(updatedUser.avatarUrl ?? null);
+      setProfile(prev => ({
+        ...prev,
+        name: updatedUser.fullName,
+        userId: updatedUser.userId,
+        designation: updatedUser.designation ?? prev.designation,
+        email: updatedUser.email,
+        phone: updatedUser.phone ?? "",
+      }));
+      toast({ title: "Profile saved", description: "Profile details have been updated." });
+    } catch (err) {
+      toast({
+        title: "Unable to save profile",
+        description: err instanceof Error ? err.message : "Please try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setProfileSaving(false);
+    }
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -239,6 +266,23 @@ export default function Settings() {
     }
   };
 
+  const sendForgotPassword = async () => {
+    setSecurityError("");
+    setForgotMessage("");
+    if (!forgotIdentifier.trim()) {
+      setSecurityError("Enter your registered email or User ID.");
+      return;
+    }
+    setForgotLoading(true);
+    try {
+      setForgotMessage(await requestPasswordReset(forgotIdentifier.trim()));
+    } catch (err) {
+      setSecurityError(err instanceof Error ? err.message : "Unable to request password reset.");
+    } finally {
+      setForgotLoading(false);
+    }
+  };
+
   return (
     <div className="space-y-5 max-w-5xl mx-auto pb-10">
       <div>
@@ -277,7 +321,7 @@ export default function Settings() {
               <div className="bg-card rounded-xl border shadow-sm overflow-hidden">
                 <div className="h-32 bg-gradient-to-r from-primary/20 to-secondary/20" />
                 <div className="px-6 sm:px-8 pb-6">
-                  <div className="flex flex-col sm:flex-row gap-5 sm:items-end -mt-12 relative z-10">
+                  <div className="flex flex-col gap-5 -mt-12 relative z-10 sm:flex-row sm:items-center">
                     <div className="relative cursor-pointer group shrink-0" onClick={handleAvatarClick}>
                       <Avatar className="h-24 w-24 border-4 border-card bg-card shadow-sm">
                         {avatarSrc
@@ -296,11 +340,10 @@ export default function Settings() {
                       className="hidden"
                       onChange={handleFileChange}
                     />
-                    <div className="flex-1 min-w-0">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                        <div>
-                          <h2 className="text-2xl font-bold leading-tight">{profile.name || "User Profile"}</h2>
-                          <div className="text-muted-foreground flex flex-wrap items-center gap-2 mt-1">
+                    <div className="flex min-w-0 flex-1 flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+                      <div className="min-w-0 space-y-1">
+                          <h2 className="truncate text-2xl font-bold leading-tight">{profile.name || "User Profile"}</h2>
+                          <div className="text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1">
                             <span className="font-medium text-foreground">{profile.userId || "User ID"}</span>
                             <span>•</span>
                             <span>{profile.designation || "Designation"}</span>
@@ -308,18 +351,17 @@ export default function Settings() {
                             <span>CODE CORE</span>
                           </div>
                         </div>
-                        <div className="flex gap-2">
-                          <Badge className="text-sm px-3 py-1">Active</Badge>
+                        <div className="flex flex-wrap items-stretch gap-2 lg:flex-col lg:items-end">
+                          <Badge className="inline-flex h-9 items-center justify-center px-3 text-sm">Active</Badge>
                           {savedAvatarUrl && (
-                            <Button variant="outline" onClick={handleRemoveAvatar} disabled={avatarUploading}>
+                            <Button className="h-9" variant="outline" onClick={handleRemoveAvatar} disabled={avatarUploading}>
                               Remove
                             </Button>
                           )}
-                          <Button className="gap-2" onClick={handleAvatarClick} disabled={avatarUploading}>
+                          <Button className="h-9 gap-2" onClick={handleAvatarClick} disabled={avatarUploading}>
                             <Upload size={16} /> {avatarUploading ? "Saving..." : "Avatar"}
                           </Button>
                         </div>
-                      </div>
                     </div>
                   </div>
                 </div>
@@ -338,7 +380,7 @@ export default function Settings() {
                     </div>
                     <div className="space-y-1.5">
                       <Label className="flex items-center gap-2"><Mail size={15} className="text-muted-foreground" /> Email</Label>
-                      <Input type="email" value={profile.email} onChange={updateProfile("email")} />
+                      <Input type="email" value={profile.email} readOnly className="bg-muted/50" />
                       {profileErrors.email && <p className="text-xs text-destructive">{profileErrors.email}</p>}
                     </div>
                     <div className="space-y-1.5">
@@ -356,12 +398,12 @@ export default function Settings() {
                   <CardContent className="space-y-4">
                     <div className="space-y-1.5">
                       <Label className="flex items-center gap-2"><IdCard size={15} className="text-muted-foreground" /> User ID</Label>
-                      <Input value={profile.userId} onChange={updateProfile("userId")} />
+                      <Input value={profile.userId} onChange={updateProfile("userId")} disabled />
                       {profileErrors.userId && <p className="text-xs text-destructive">{profileErrors.userId}</p>}
                     </div>
                     <div className="space-y-1.5">
                       <Label className="flex items-center gap-2"><Briefcase size={15} className="text-muted-foreground" /> Designation</Label>
-                      <Input value={profile.designation} onChange={updateProfile("designation")} />
+                      <Input value={profile.designation} readOnly className="bg-muted/50" />
                       {profileErrors.designation && <p className="text-xs text-destructive">{profileErrors.designation}</p>}
                     </div>
                     <div className="space-y-1.5">
@@ -377,7 +419,9 @@ export default function Settings() {
               </div>
 
               <div className="flex justify-end">
-                <Button onClick={saveProfile}>Save Changes</Button>
+                <Button onClick={saveProfile} disabled={profileSaving}>
+                  {profileSaving ? "Saving..." : "Save Changes"}
+                </Button>
               </div>
             </div>
           )}
@@ -421,17 +465,17 @@ export default function Settings() {
                   </div>
                   <div className="space-y-1.5">
                     <Label>User ID</Label>
-                    <Input value={profile.userId} onChange={updateProfile("userId")} />
+                    <Input value={profile.userId} readOnly className="bg-muted/50" />
                     {profileErrors.userId && <p className="text-xs text-destructive">{profileErrors.userId}</p>}
                   </div>
                   <div className="space-y-1.5">
                     <Label>Designation</Label>
-                    <Input value={profile.designation} onChange={updateProfile("designation")} />
+                    <Input value={profile.designation} readOnly className="bg-muted/50" />
                     {profileErrors.designation && <p className="text-xs text-destructive">{profileErrors.designation}</p>}
                   </div>
                   <div className="space-y-1.5">
                     <Label>Email</Label>
-                    <Input type="email" value={profile.email} onChange={updateProfile("email")} />
+                    <Input type="email" value={profile.email} readOnly className="bg-muted/50" />
                     {profileErrors.email && <p className="text-xs text-destructive">{profileErrors.email}</p>}
                   </div>
                   <div className="space-y-1.5 md:col-span-2">
@@ -493,35 +537,6 @@ export default function Settings() {
             </div>
           )}
 
-          {/* ── Notifications ───────────────────── */}
-          {activeTab === "notifications" && (
-            <Card>
-              <CardHeader>
-                <CardTitle>Notifications</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-5">
-                <div className="space-y-0">
-                  {[
-                    { label: "Task Assignments",    desc: "When you are assigned a new task" },
-                    { label: "Leave Updates",       desc: "When leave request status changes" },
-                    { label: "Sprint Updates",      desc: "Daily sprint standup summaries" },
-                    { label: "Performance Alerts",  desc: "When intern scores drop below threshold" },
-                    { label: "System Announcements",desc: "Important platform updates from admin" },
-                    { label: "Chat Center",         desc: "New messages and mentions" },
-                  ].map(n => (
-                    <div key={n.label} className="flex items-center justify-between py-3.5 border-b last:border-0">
-                      <div>
-                        <Label className="text-sm">{n.label}</Label>
-                        <p className="text-xs text-muted-foreground mt-0.5">{n.desc}</p>
-                      </div>
-                      <Switch defaultChecked />
-                    </div>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
-          )}
-
           {/* ── Security ────────────────────────── */}
           {activeTab === "security" && (
             <Card>
@@ -562,6 +577,21 @@ export default function Settings() {
                   </div>
                   {securityError && <p className="text-sm font-medium text-destructive mt-3">{securityError}</p>}
                   <Button className="mt-4" onClick={savePassword}>Update Password</Button>
+                </div>
+                <div className="border rounded-xl p-4">
+                  <h4 className="font-semibold text-sm mb-2">Forgot Password</h4>
+                  <div className="flex flex-col gap-3 sm:flex-row">
+                    <Input
+                      value={forgotIdentifier}
+                      onChange={event => setForgotIdentifier(event.target.value)}
+                      placeholder="Registered email or User ID"
+                      autoComplete="username"
+                    />
+                    <Button variant="outline" onClick={sendForgotPassword} disabled={forgotLoading}>
+                      {forgotLoading ? "Sending..." : "Forgot Password?"}
+                    </Button>
+                  </div>
+                  {forgotMessage && <p className="mt-2 text-sm font-medium text-green-700">{forgotMessage}</p>}
                 </div>
               </CardContent>
             </Card>

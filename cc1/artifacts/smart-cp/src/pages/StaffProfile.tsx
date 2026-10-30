@@ -33,13 +33,13 @@ export default function StaffProfile() {
             <Link href="/staff"><ArrowLeft size={16} /></Link>
           </Button>
           <div>
-            <h1 className="text-3xl font-bold tracking-tight">Employee Profile</h1>
-            <p className="text-muted-foreground mt-1">No employee record is available yet.</p>
+            <h1 className="text-3xl font-bold tracking-tight">Resource Profile</h1>
+            <p className="text-muted-foreground mt-1">No resource record is available yet.</p>
           </div>
         </div>
         <Card>
           <CardContent className="p-8 text-center text-muted-foreground">
-            No employee data found in smart_cp for this profile.
+            No resource data found in smart_cp for this profile.
           </CardContent>
         </Card>
       </div>
@@ -66,7 +66,7 @@ export default function StaffProfile() {
           <Link href="/staff"><ArrowLeft size={16} /></Link>
         </Button>
         <div>
-          <h1 className="text-3xl font-bold tracking-tight">Employee Profile</h1>
+          <h1 className="text-3xl font-bold tracking-tight">Resource Profile</h1>
           <p className="text-muted-foreground mt-1">Detailed view of staff member and assignments.</p>
         </div>
       </div>
@@ -101,7 +101,7 @@ export default function StaffProfile() {
                 </div>
                 <div className="flex items-center gap-3 text-sm">
                   <Users className="text-muted-foreground h-4 w-4 shrink-0" />
-                  <span>{staffMember.role}</span>
+                  <span>{staffMember.role.toUpperCase() === "EMPLOYEE" ? "Resource" : staffMember.role}</span>
                 </div>
               </div>
               
@@ -118,7 +118,7 @@ export default function StaffProfile() {
             <TabsList className="bg-card w-full justify-start rounded-lg border h-auto p-1">
               <TabsTrigger value="Interns" className="py-2.5 px-4"><Users size={16} className="mr-2" /> Assigned Interns</TabsTrigger>
               <TabsTrigger value="performance" className="py-2.5 px-4"><TrendingUp size={16} className="mr-2" /> Performance</TabsTrigger>
-              <TabsTrigger value="analytics" className="py-2.5 px-4"><BarChart3 size={16} className="mr-2" /> Analytics</TabsTrigger>
+              <TabsTrigger value="analytics" className="py-2.5 px-4"><BarChart3 size={16} className="mr-2" /> Analysis</TabsTrigger>
             </TabsList>
 
             <TabsContent value="Interns" className="mt-6">
@@ -158,7 +158,7 @@ export default function StaffProfile() {
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                 <Card>
                   <CardHeader>
-                    <CardTitle>Employee Result</CardTitle>
+                    <CardTitle>Resource Result</CardTitle>
                   </CardHeader>
                   <CardContent>
                     <div className="text-center rounded-xl bg-primary/5 p-5">
@@ -166,7 +166,8 @@ export default function StaffProfile() {
                       <p className="text-4xl font-bold text-primary mt-1">{overallScore}%</p>
                     </div>
                     <div className="mt-4 space-y-2 text-sm">
-                      <div className="flex justify-between"><span className="text-muted-foreground">Employee ID</span><span className="font-semibold">{staffMember.id}</span></div>
+                      <div className="flex justify-between"><span className="text-muted-foreground">ID</span><span className="font-semibold">{staffMember.resourceCode ?? "—"}</span></div>
+                      <div className="flex justify-between"><span className="text-muted-foreground">Organization Resource ID</span><span className="font-semibold">{staffMember.resourceId ?? "—"}</span></div>
                       <div className="flex justify-between"><span className="text-muted-foreground">Designation</span><span className="font-semibold">{staffMember.designation}</span></div>
                       <div className="flex justify-between"><span className="text-muted-foreground">Status</span><span className="font-semibold">{staffMember.status}</span></div>
                     </div>

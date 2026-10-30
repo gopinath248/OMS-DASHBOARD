@@ -62,7 +62,6 @@ export default function StudentProfile() {
         </Button>
         <div>
           <h1 className="text-3xl font-bold tracking-tight">Intern Profile</h1>
-          <p className="text-muted-foreground mt-1">Detailed view of intern performance and details.</p>
         </div>
       </div>
 
@@ -130,7 +129,6 @@ export default function StudentProfile() {
                 <Award size={20} />
               </div>
             </div>
-            <p className="text-sm text-muted-foreground mt-4">Based on attendance, tasks, discipline, and growth metrics.</p>
           </CardContent>
         </Card>
 

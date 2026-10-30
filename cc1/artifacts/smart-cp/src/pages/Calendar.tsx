@@ -53,6 +53,7 @@ const EVENT_COLORS: Record<string, string> = {
   Meeting:  "bg-purple-100 text-purple-700 border-purple-200",
   Leave:    "bg-yellow-100 text-yellow-700 border-yellow-200",
   Event:    "bg-green-100 text-green-700 border-green-200",
+  Holiday:  "bg-rose-100 text-rose-700 border-rose-200",
   Sprint:   "bg-blue-100 text-blue-700 border-blue-200",
   Task:     "bg-sky-100 text-sky-700 border-sky-200",
 };
@@ -60,6 +61,7 @@ const EVENT_COLORS: Record<string, string> = {
 const DOT_COLORS: Record<string, string> = {
   Deadline: "bg-red-500", Meeting: "bg-purple-500",
   Leave: "bg-yellow-500", Event: "bg-green-500", Sprint: "bg-blue-500", Task: "bg-sky-500",
+  Holiday: "bg-rose-500",
 };
 
 function eventTypeKey(type: string) {
@@ -70,17 +72,44 @@ const MONTH_NAMES = [
   "January","February","March","April","May","June",
   "July","August","September","October","November","December"
 ];
-const DAY_NAMES = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+const DAY_NAMES = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
 
 const ALL_MEMBERS = [
   ...students.map(s => ({ id: s.id, name: s.name, role: "Intern" as const })),
-  ...staff.map(s => ({ id: s.id, name: s.name, role: "Employee" as const })),
+  ...staff.map(s => ({ id: s.id, name: s.name, role: "Resource" as const })),
 ];
 
 // ── Member Multi-Select ───────────────────────────────────────────────────
 function MemberMultiSelect({ selected, onChange }: { selected: string[]; onChange: (v: string[]) => void }) {
   const [search, setSearch] = useState("");
-  const filtered = ALL_MEMBERS.filter(m => m.name.toLowerCase().includes(search.toLowerCase()));
+  const [memberList, setMemberList] = useState<Array<{ id: string; name: string; role: "Resource" | "Intern" }>>(ALL_MEMBERS);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.allSettled([
+      fetch("/api/employees", { headers: { Authorization: `Bearer ${getAuthSession()?.token}` } }).then(r => r.json()),
+      fetch("/api/interns", { headers: { Authorization: `Bearer ${getAuthSession()?.token}` } }).then(r => r.json()),
+    ]).then(([empRes, intRes]) => {
+      if (cancelled) return;
+      const members: Array<{ id: string; name: string; role: "Resource" | "Intern" }> = [];
+      if (empRes.status === "fulfilled" && Array.isArray(empRes.value?.employees)) {
+        empRes.value.employees.forEach((e: { id: string; name: string }) => {
+          members.push({ id: e.id, name: e.name, role: "Resource" });
+        });
+      }
+      if (intRes.status === "fulfilled" && Array.isArray(intRes.value?.interns)) {
+        intRes.value.interns.forEach((i: { id: string; name: string }) => {
+          members.push({ id: i.id, name: i.name, role: "Intern" });
+        });
+      }
+      if (members.length > 0) {
+        setMemberList(members);
+      }
+    });
+    return () => { cancelled = true; };
+  }, []);
+
+  const filtered = memberList.filter(m => m.name.toLowerCase().includes(search.toLowerCase()));
   const toggle = (name: string) =>
     onChange(selected.includes(name) ? selected.filter(n => n !== name) : [...selected, name]);
 
@@ -102,16 +131,21 @@ function MemberMultiSelect({ selected, onChange }: { selected: string[]; onChang
           <input className="w-full text-sm bg-transparent outline-none placeholder:text-muted-foreground" placeholder="Search members…" value={search} onChange={e => setSearch(e.target.value)} />
         </div>
         <div className="max-h-36 overflow-y-auto">
-          {filtered.map(m => (
-            <div key={m.id} className={cn("flex items-center gap-2.5 px-3 py-2 cursor-pointer hover:bg-muted/40 text-sm transition-colors", selected.includes(m.name) && "bg-primary/5")} onClick={() => toggle(m.name)}>
-              <div className={cn("w-4 h-4 rounded border-2 flex items-center justify-center flex-shrink-0 transition-colors", selected.includes(m.name) ? "bg-primary border-primary" : "border-gray-300")}>
-                {selected.includes(m.name) && <span className="text-white text-[9px] font-bold leading-none">✓</span>}
+          {memberList.length === 0 ? (
+            <div className="p-3 text-center text-xs text-muted-foreground">No members are available to assign.</div>
+          ) : filtered.length === 0 ? (
+            <div className="p-3 text-center text-xs text-muted-foreground">No matching members found</div>
+          ) : (
+            filtered.map(m => (
+              <div key={m.id} className={cn("flex items-center gap-2.5 px-3 py-2 cursor-pointer hover:bg-muted/40 text-sm transition-colors", selected.includes(m.name) && "bg-primary/5")} onClick={() => toggle(m.name)}>
+                <div className={cn("w-4 h-4 rounded border-2 flex items-center justify-center flex-shrink-0 transition-colors", selected.includes(m.name) ? "bg-primary border-primary" : "border-gray-300")}>
+                  {selected.includes(m.name) && <span className="text-white text-[9px] font-bold leading-none">✓</span>}
+                </div>
+                <span className="flex-1 font-medium">{m.name}</span>
+                <span className={cn("text-[10px] px-1.5 py-0.5 rounded", m.role === "Resource" ? "bg-indigo-100 text-indigo-600" : "bg-green-100 text-green-600")}>{m.role}</span>
               </div>
-              <span className="flex-1 font-medium">{m.name}</span>
-              <span className={cn("text-[10px] px-1.5 py-0.5 rounded", m.role === "Employee" ? "bg-indigo-100 text-indigo-600" : "bg-green-100 text-green-600")}>{m.role}</span>
-            </div>
-          ))}
-          {filtered.length === 0 && <div className="p-3 text-center text-xs text-muted-foreground">No members found</div>}
+            ))
+          )}
         </div>
       </div>
     </div>
@@ -408,6 +442,43 @@ export default function CalendarPage() {
   const [selectedEvent, setSelectedEvent] = useState<CalendarEvent | null>(null);
   const [showDetailDialog, setShowDetailDialog] = useState(false);
 
+  const loadEvents = async () => {
+    try {
+      const [eventsRes, holidaysRes] = await Promise.allSettled([
+        fetch("/api/events", { headers: { Authorization: `Bearer ${getAuthSession()?.token}` } }).then(r => r.json()),
+        fetch(`/api/holidays?year=${currentDate.getFullYear()}`, { headers: { Authorization: `Bearer ${getAuthSession()?.token}` } }).then(r => r.json()),
+      ]);
+
+      const backendEvents: CalendarEvent[] = [];
+      if (eventsRes.status === "fulfilled" && Array.isArray(eventsRes.value?.events)) {
+        backendEvents.push(...eventsRes.value.events);
+      }
+      if (holidaysRes.status === "fulfilled" && Array.isArray(holidaysRes.value?.holidays)) {
+        holidaysRes.value.holidays.forEach((h: { id: number | string; name: string; holidayDate?: string; date?: string; holidayType?: string; category?: string }) => {
+          const holidayDate = h.holidayDate ?? h.date;
+          if (!holidayDate) return;
+          backendEvents.push({
+            id: `HOL_${h.id}`,
+            date: holidayDate,
+            title: h.name,
+            type: "Holiday",
+            description: h.holidayType || h.category || "Government Holiday",
+          });
+        });
+      }
+
+      if (backendEvents.length > 0) {
+        setCalEvents(backendEvents);
+      }
+    } catch {
+      // Keep existing
+    }
+  };
+
+  useEffect(() => {
+    loadEvents();
+  }, [currentDate.getFullYear()]);
+
   const year = currentDate.getFullYear();
   const month = currentDate.getMonth();
   const daysInMonth = new Date(year, month + 1, 0).getDate();
@@ -417,6 +488,7 @@ export default function CalendarPage() {
     const dateStr = `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
     return calEvents.filter(e => e.date === dateStr);
   };
+  const getHolidaysForDay = (day: number) => getEventsForDay(day).filter(event => event.type === "Holiday");
 
   const monthEvents = calEvents.filter(e => {
     const d = new Date(e.date);
@@ -433,21 +505,64 @@ export default function CalendarPage() {
     }
   };
 
-  const handleSaveEvent = (form: EventForm) => {
+  const handleSaveEvent = async (form: EventForm) => {
     if (!canModifyCalendar) return;
-    if (editingEvent) {
-      setCalEvents(prev => prev.map(e => e.id === editingEvent.id ? { ...e, ...form } : e));
-      toast({ title: "Event updated", description: `"${form.title}" has been updated.` });
-    } else {
-      setCalEvents(prev => [...prev, { id: `EVT${Date.now()}`, ...form }]);
-      toast({ title: "Event created", description: `"${form.title}" added to calendar.` });
+    try {
+      if (editingEvent) {
+        const res = await fetch(`/api/events/${encodeURIComponent(editingEvent.id)}`, {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${getAuthSession()?.token}`,
+          },
+          body: JSON.stringify(form),
+        });
+        if (res.ok) {
+          const payload = await res.json();
+          setCalEvents(prev => prev.map(e => e.id === editingEvent.id ? { ...e, ...payload.event } : e));
+        } else {
+          setCalEvents(prev => prev.map(e => e.id === editingEvent.id ? { ...e, ...form } : e));
+        }
+        toast({ title: "Event updated", description: `"${form.title}" has been updated.` });
+      } else {
+        const res = await fetch("/api/events", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${getAuthSession()?.token}`,
+          },
+          body: JSON.stringify(form),
+        });
+        if (res.ok) {
+          const payload = await res.json();
+          setCalEvents(prev => [...prev, payload.event]);
+        } else {
+          setCalEvents(prev => [...prev, { id: `EVT${Date.now()}`, ...form }]);
+        }
+        toast({ title: "Event created", description: `"${form.title}" added to calendar.` });
+      }
+    } catch {
+      // Fallback local update
+      if (editingEvent) {
+        setCalEvents(prev => prev.map(e => e.id === editingEvent.id ? { ...e, ...form } : e));
+      } else {
+        setCalEvents(prev => [...prev, { id: `EVT${Date.now()}`, ...form }]);
+      }
     }
     setEditingEvent(null);
   };
 
-  const handleDeleteEvent = () => {
+  const handleDeleteEvent = async () => {
     if (!canModifyCalendar) return;
     if (!selectedEvent) return;
+    try {
+      await fetch(`/api/events/${encodeURIComponent(selectedEvent.id)}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${getAuthSession()?.token}` },
+      });
+    } catch {
+      // Fallback
+    }
     setCalEvents(prev => prev.filter(e => e.id !== selectedEvent.id));
     toast({ title: "Event deleted", description: `"${selectedEvent.title}" removed.`, variant: "destructive" });
     setShowDetailDialog(false);
@@ -545,10 +660,27 @@ export default function CalendarPage() {
                 ))}
                 {Array.from({ length: daysInMonth }, (_, i) => i + 1).map(day => {
                   const dayEvents = getEventsForDay(day);
-                  const isToday = new Date().toDateString() === new Date(year, month, day).toDateString();
+                  const cellDate = new Date(year, month, day);
+                  const isToday = new Date().toDateString() === cellDate.toDateString();
+                  const isSunday = cellDate.getDay() === 0;
+                  const dayHolidays = getHolidaysForDay(day);
                   return (
-                    <div key={day} className={cn("border-r border-b p-1.5 transition-colors hover:bg-muted/10 group", canModifyCalendar && "cursor-pointer", isToday && "bg-primary/5")} onClick={() => handleDayClick(day)}>
-                      <div className={cn("text-xs font-semibold w-6 h-6 flex items-center justify-center rounded-full mb-1", isToday ? "bg-primary text-primary-foreground" : "text-muted-foreground group-hover:text-foreground")}>
+                    <div
+                      key={day}
+                      title={dayHolidays.map(holiday => holiday.title).join(", ") || (isSunday ? "Sunday" : undefined)}
+                      className={cn(
+                        "border-r border-b p-1.5 transition-colors hover:bg-muted/10 group",
+                        canModifyCalendar && "cursor-pointer",
+                        isToday && "bg-primary/5",
+                        isSunday && "bg-amber-50/60",
+                        dayHolidays.length > 0 && "bg-rose-50"
+                      )}
+                      onClick={() => handleDayClick(day)}
+                    >
+                      <div className={cn(
+                        "text-xs font-semibold w-6 h-6 flex items-center justify-center rounded-full mb-1",
+                        isToday ? "bg-primary text-primary-foreground" : dayHolidays.length > 0 ? "bg-rose-500 text-white" : isSunday ? "text-amber-700" : "text-muted-foreground group-hover:text-foreground"
+                      )}>
                         {day}
                       </div>
                       <div className="space-y-0.5">
@@ -613,12 +745,12 @@ export default function CalendarPage() {
           <Card className="shadow-sm">
             <div className="p-4 border-b bg-muted/20"><h3 className="font-semibold text-sm">Calendar Filters</h3></div>
             <CardContent className="p-3 space-y-2">
-              {EVENT_TYPES.map(type => (
+              {[...EVENT_TYPES, "Holiday"].map(type => (
                 <label key={type} className="flex items-center gap-2.5 cursor-pointer group">
-                  <div className={cn("h-5 w-5 rounded-md border flex items-center justify-center", EVENT_COLORS[type])}>
-                    <span className={cn("h-2 w-2 rounded-full", DOT_COLORS[type])} />
+                  <div className={cn("h-5 w-5 rounded-md border flex items-center justify-center", type === "Holiday" ? "bg-rose-100 text-rose-700 border-rose-200" : EVENT_COLORS[type])}>
+                    <span className={cn("h-2 w-2 rounded-full", type === "Holiday" ? "bg-rose-500" : DOT_COLORS[type])} />
                   </div>
-                  <span className="text-xs font-medium text-foreground">{type}</span>
+                  <span className="text-xs font-medium text-foreground">{type === "Holiday" ? "Government Holiday" : type}</span>
                 </label>
               ))}
             </CardContent>

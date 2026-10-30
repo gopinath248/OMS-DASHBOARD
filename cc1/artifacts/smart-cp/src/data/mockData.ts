@@ -25,6 +25,8 @@ export interface Student {
 
 export interface Staff {
   id: string;
+  resourceId?: string;
+  resourceCode?: string;
   userId?: string;
   name: string;
   designation: string;
@@ -46,6 +48,8 @@ export interface LeaveRequest {
   internName: string;
   employeeName?: string;
   employeeId?: string;
+  resourceId?: string;
+  resourceCode?: string;
   email?: string;
   avatarUrl?: string | null;
   type: string;
@@ -71,6 +75,7 @@ export interface Task {
   createdByUserId?: string;
   projectId?: string;
   projectName?: string;
+  sprintId?: string | null;
   priority: string;
   dueDate: string;
   status: string;
@@ -206,6 +211,10 @@ export function replaceAppData(data: Partial<AppData>) {
   projectDocuments = replaceArray(data.projectDocuments);
   events = replaceArray(data.events);
   appDataLoaded = true;
+}
+
+export function removeCachedTask(id: string) {
+  tasks = tasks.filter(task => task.id !== id);
 }
 
 export function markCachedNotificationRead(id: string) {

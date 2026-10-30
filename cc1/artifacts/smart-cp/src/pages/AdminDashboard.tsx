@@ -132,7 +132,7 @@ export default function AdminDashboard() {
 
   const kpis = [
     { title: "Total Interns",     value: students.length.toString(),    trendVal: "+12%", trend: "up"   as const, icon: GraduationCap, color: "text-blue-600",   bg: "bg-blue-50",   delay: 0 },
-    { title: "Active Employees",  value: activeEmployees.toString(),     trendVal: "+5%",  trend: "up"   as const, icon: Users,         color: "text-indigo-600", bg: "bg-indigo-50", delay: 0.05 },
+    { title: "Active Resources",  value: activeEmployees.toString(),     trendVal: "+5%",  trend: "up"   as const, icon: Users,         color: "text-indigo-600", bg: "bg-indigo-50", delay: 0.05 },
     { title: "Active Interns",    value: activeInterns.toString(),       trendVal: "+8%",  trend: "up"   as const, icon: Briefcase,     color: "text-purple-600", bg: "bg-purple-50", delay: 0.1 },
     { title: "Pending Tasks",     value: pendingTasks.toString(),        trendVal: "−3%",  trend: "down" as const, icon: ClipboardList, color: "text-orange-600", bg: "bg-orange-50", delay: 0.15 },
     { title: "Leave Requests",    value: pendingLeaves.toString(),       trendVal: "+2",   trend: "up"   as const, icon: CalendarDays,  color: "text-red-600",    bg: "bg-red-50",    delay: 0.2 },
@@ -144,7 +144,7 @@ export default function AdminDashboard() {
   const featureCards = [
     { title: "Sprint Planning", icon: Zap, color: "text-blue-600", bg: "bg-blue-50", delay: 0 },
     { title: "Resource Management", icon: Users, color: "text-green-600", bg: "bg-green-50", delay: 0.05 },
-    { title: "Analytics & Reports", icon: BarChart3, color: "text-violet-600", bg: "bg-violet-50", delay: 0.1 },
+    { title: "Analysis & Reports", icon: BarChart3, color: "text-violet-600", bg: "bg-violet-50", delay: 0.1 },
     { title: "Enterprise Security", icon: AlertTriangle, color: "text-amber-600", bg: "bg-amber-50", delay: 0.15 },
   ];
 
@@ -263,7 +263,7 @@ export default function AdminDashboard() {
     <div class="brand"><div class="logo">CC</div><div><h1>CODE CORE PLANYWAY Admin Dashboard Report</h1><div class="muted">Generated on ${escapeHtml(reportDate)} from current dashboard data</div></div></div>
     <div class="grid">
       <div class="metric"><span>Total Interns</span><strong>${students.length}</strong></div>
-      <div class="metric"><span>Active Employees</span><strong>${activeEmployees}</strong></div>
+      <div class="metric"><span>Active Resources</span><strong>${activeEmployees}</strong></div>
       <div class="metric"><span>Active Interns</span><strong>${activeInterns}</strong></div>
       <div class="metric"><span>Pending Tasks</span><strong>${pendingTasks}</strong></div>
       <div class="metric"><span>Pending Leaves</span><strong>${pendingLeaves}</strong></div>
@@ -274,10 +274,10 @@ export default function AdminDashboard() {
 
     <h2>Sprint Health</h2>
     <table><tbody>${makeRows([
-      ["Sprint Progress", `${SPRINT.progress}%`, "Velocity", `${SPRINT.velocity} SP`],
-      ["Story Completion", `${SPRINT.storyCompletion}%`, "Blocked Stories", SPRINT.blocked],
+      ["Sprint Progress", `${SPRINT.progress}%`, "Velocity", `${SPRINT.velocity} TP`],
+      ["Ticket Completion", `${SPRINT.storyCompletion}%`, "Blocked Tickets", SPRINT.blocked],
       ["Open Bugs", SPRINT.openBugs, "Team Capacity", `${SPRINT.teamCapacity}%`],
-      ["Completed Stories", SPRINT.completedStories, "Remaining Story Points", `${SPRINT.remainingSP} SP`],
+      ["Completed Tickets", SPRINT.completedStories, "Remaining Ticket Points", `${SPRINT.remainingSP} TP`],
     ])}</tbody></table>
 
     <div class="two">
@@ -369,7 +369,7 @@ export default function AdminDashboard() {
       <section>
         <div className="flex items-center gap-2 mb-3">
           <TrendingUp size={15} className="text-muted-foreground" />
-          <h2 className="text-sm font-bold uppercase tracking-widest text-muted-foreground">Analytics</h2>
+          <h2 className="text-sm font-bold uppercase tracking-widest text-muted-foreground">Analysis</h2>
         </div>
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
           {/* Attendance Trend */}
@@ -499,16 +499,16 @@ export default function AdminDashboard() {
         <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3 mb-4">
           {[
             { label: "Sprint Progress",      value: `${SPRINT.progress}%`,       color: "text-blue-600",   health: "good" },
-            { label: "Velocity",             value: `${SPRINT.velocity} SP`,     color: "text-purple-600", health: "good" },
-            { label: "Story Completion",     value: `${SPRINT.storyCompletion}%`,color: "text-green-600",  health: "good" },
-            { label: "Blocked Stories",      value: SPRINT.blocked,              color: "text-red-600",    health: "bad"  },
+            { label: "Velocity",             value: `${SPRINT.velocity} TP`,     color: "text-purple-600", health: "good" },
+            { label: "Ticket Completion",    value: `${SPRINT.storyCompletion}%`,color: "text-green-600",  health: "good" },
+            { label: "Blocked Tickets",      value: SPRINT.blocked,              color: "text-red-600",    health: "bad"  },
             { label: "Open Bugs",            value: SPRINT.openBugs,             color: "text-orange-600", health: "warn" },
             { label: "Team Capacity",        value: `${SPRINT.teamCapacity}%`,   color: "text-teal-600",   health: "good" },
-            { label: "Completed Stories",    value: SPRINT.completedStories,     color: "text-green-600",  health: "good" },
-            { label: "Remaining Stories",    value: SPRINT.remainingStories,     color: "text-foreground", health: "ok"   },
-            { label: "Total Story Points",   value: `${SPRINT.totalSP} SP`,      color: "text-foreground", health: "ok"   },
+            { label: "Completed Tickets",   value: SPRINT.completedStories,     color: "text-green-600",  health: "good" },
+            { label: "Remaining Tickets",   value: SPRINT.remainingStories,     color: "text-foreground", health: "ok"   },
+            { label: "Total Ticket Points",  value: `${SPRINT.totalSP} TP`,      color: "text-foreground", health: "ok"   },
             { label: "Burndown Progress",    value: `${SPRINT.burndown}%`,       color: "text-blue-600",   health: "good" },
-            { label: "Remaining SP",         value: `${SPRINT.remainingSP} SP`,  color: "text-orange-600", health: "warn" },
+            { label: "Ticket Points Remaining", value: `${SPRINT.remainingSP} TP`, color: "text-orange-600", health: "warn" },
             { label: "Change Requests",      value: SPRINT.changeRequests,       color: "text-violet-600", health: "ok"   },
           ].map(m => {
             const borderMap: Record<string, string> = { good: "border-l-green-500", bad: "border-l-red-500", warn: "border-l-orange-500", ok: "border-l-slate-300" };
@@ -547,7 +547,7 @@ export default function AdminDashboard() {
             <div className="grid grid-cols-3 gap-4 mt-3 pt-3 border-t">
               {[
                 { label: "Sprint Progress",   val: SPRINT.progress,      color: "bg-blue-500" },
-                { label: "Story Completion",  val: SPRINT.storyCompletion, color: "bg-green-500" },
+                { label: "Ticket Completion", val: SPRINT.storyCompletion, color: "bg-green-500" },
                 { label: "Burndown",          val: SPRINT.burndown,      color: "bg-orange-500" },
               ].map(b => (
                 <div key={b.label}>

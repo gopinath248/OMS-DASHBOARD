@@ -4,7 +4,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Eye, EyeOff } from "lucide-react";
 import { motion } from "framer-motion";
-import { getAuthSession, loginWithCredentials, roleToDashboardPath } from "@/lib/auth";
+import { getAuthSession, loginWithCredentials, requestPasswordReset, resetPassword, roleToDashboardPath } from "@/lib/auth";
 
 const FEATURES: any[] = [];
 
@@ -14,12 +14,25 @@ export default function Login() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [forgotOpen, setForgotOpen] = useState(false);
+  const [resetIdentifier, setResetIdentifier] = useState("");
+  const [resetToken, setResetToken] = useState("");
+  const [resetPasswordValue, setResetPasswordValue] = useState("");
+  const [resetConfirmValue, setResetConfirmValue] = useState("");
+  const [resetMessage, setResetMessage] = useState("");
 
   const replaceLocation = (path: string) => {
     window.location.replace(path);
   };
 
   useEffect(() => {
+    const tokenFromUrl = new URLSearchParams(window.location.search).get("resetToken");
+    if (tokenFromUrl) {
+      setResetToken(tokenFromUrl);
+      setForgotOpen(true);
+      return;
+    }
+
     const session = getAuthSession();
     if (session) {
       replaceLocation(roleToDashboardPath(session.user.role));
@@ -40,6 +53,48 @@ export default function Login() {
       replaceLocation(roleToDashboardPath(session.user.role));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Invalid User ID or Password.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    setError("");
+    setResetMessage("");
+    if (!resetIdentifier.trim()) {
+      setError("Enter your registered email or User ID.");
+      return;
+    }
+    setLoading(true);
+    try {
+      setResetMessage(await requestPasswordReset(resetIdentifier.trim()));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to request password reset.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResetPassword = async () => {
+    setError("");
+    setResetMessage("");
+    if (!resetPasswordValue || !resetConfirmValue) {
+      setError("Enter and confirm your new password.");
+      return;
+    }
+    if (resetPasswordValue !== resetConfirmValue) {
+      setError("New password and confirmation do not match.");
+      return;
+    }
+    setLoading(true);
+    try {
+      setResetMessage(await resetPassword(resetToken, resetPasswordValue));
+      setResetPasswordValue("");
+      setResetConfirmValue("");
+      setResetToken("");
+      window.history.replaceState({}, "", "/login");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to reset password.");
     } finally {
       setLoading(false);
     }
@@ -154,7 +209,20 @@ export default function Login() {
               </div>
 
               <div className="space-y-1.5">
-                <Label htmlFor="password">Password</Label>
+                <div className="flex items-center justify-between gap-3">
+                  <Label htmlFor="password">Password</Label>
+                  <button
+                    type="button"
+                    className="text-xs font-medium text-primary hover:underline"
+                    onClick={() => {
+                      setForgotOpen(value => !value);
+                      setError("");
+                      setResetMessage("");
+                    }}
+                  >
+                    Forgot Password?
+                  </button>
+                </div>
                 <div className="relative">
                   <Input
                     id="password"
@@ -174,6 +242,37 @@ export default function Login() {
                   </button>
                 </div>
               </div>
+
+              {forgotOpen && (
+                <div className="rounded-xl border bg-muted/30 p-3 space-y-3">
+                  {resetToken ? (
+                    <>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="reset-password">New Password</Label>
+                        <Input id="reset-password" type="password" value={resetPasswordValue} onChange={e => setResetPasswordValue(e.target.value)} autoComplete="new-password" />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="reset-confirm">Confirm Password</Label>
+                        <Input id="reset-confirm" type="password" value={resetConfirmValue} onChange={e => setResetConfirmValue(e.target.value)} autoComplete="new-password" />
+                      </div>
+                      <Button type="button" variant="outline" className="w-full" onClick={handleResetPassword} disabled={loading}>
+                        Reset Password
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="reset-identifier">Registered email or User ID</Label>
+                        <Input id="reset-identifier" value={resetIdentifier} onChange={e => setResetIdentifier(e.target.value)} autoComplete="username" />
+                      </div>
+                      <Button type="button" variant="outline" className="w-full" onClick={handleForgotPassword} disabled={loading}>
+                        Send Reset Link
+                      </Button>
+                    </>
+                  )}
+                  {resetMessage && <p className="text-xs font-medium text-green-700">{resetMessage}</p>}
+                </div>
+              )}
 
               {error && (
                 <p className="text-sm font-medium text-destructive" role="alert">

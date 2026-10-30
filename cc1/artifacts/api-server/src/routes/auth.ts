@@ -7,7 +7,7 @@ import { eq } from "drizzle-orm";
 import bcrypt from "bcryptjs";
 import multer from "multer";
 import { LoginBody } from "@workspace/api-zod";
-import { db, usersTable, type User, type UserRole } from "@workspace/db";
+import { db, pool, usersTable, type User, type UserRole } from "@workspace/db";
 import { requireAuth, signAuthToken } from "../middlewares/auth";
 import { markUserOffline, markUserOnline } from "../lib/realtime";
 
@@ -42,6 +42,15 @@ const DATABASE_UNAVAILABLE_MESSAGE = "Unable to connect to the database. Please 
 const UNSUPPORTED_ROLE_MESSAGE = "Your account role is not supported by this application.";
 const PASSWORD_POLICY_MESSAGE =
   "Password must be at least 8 characters and include uppercase, lowercase, number, and special character.";
+const PASSWORD_RESET_TTL_MINUTES = Number(process.env.PASSWORD_RESET_TTL_MINUTES ?? 30);
+
+function hashResetToken(token: string) {
+  return crypto.createHash("sha256").update(token).digest("hex");
+}
+
+function appBaseUrl(req: Request) {
+  return process.env.APP_BASE_URL || `${req.protocol}://${req.get("host")}`;
+}
 
 function normalizeUserRole(role: unknown): UserRole | null {
   if (typeof role !== "string") return null;
@@ -66,7 +75,17 @@ function isActiveStatus(status: unknown) {
   return typeof status === "string" && status.trim().toLowerCase() === "active";
 }
 
-function formatUser(user: User, role: UserRole) {
+type ProfileDetails = {
+  phone?: string;
+  designation?: string;
+};
+
+function asString(value: unknown, fallback = "") {
+  if (value === null || value === undefined) return fallback;
+  return String(value);
+}
+
+function formatUser(user: User, role: UserRole, details: ProfileDetails = {}) {
   return {
     userId: user.userId,
     fullName: user.fullName,
@@ -74,9 +93,41 @@ function formatUser(user: User, role: UserRole) {
     role,
     status: isActiveStatus(user.status) ? "Active" : "Inactive",
     avatarUrl: user.avatarUrl ?? null,
+    phone: details.phone ?? "",
+    designation: details.designation ?? role,
     createdAt: user.createdAt.toISOString(),
     lastLogin: user.lastLogin ? user.lastLogin.toISOString() : null,
   };
+}
+
+async function readProfileDetails(userId: string): Promise<ProfileDetails> {
+  const result = await pool.query<{
+    employee_designation: string | null;
+    employee_phone: string | null;
+    trainee_phone: string | null;
+    role: string;
+  }>(`
+    SELECT e.designation AS employee_designation,
+           e.phone AS employee_phone,
+           t.phone AS trainee_phone,
+           u.role::text AS role
+    FROM users u
+    LEFT JOIN employees e ON e.user_id = u.user_id
+    LEFT JOIN trainees t ON t.user_id = u.user_id
+    WHERE u.user_id = $1
+  `, [userId]);
+
+  const row = result.rows[0];
+  if (!row) return {};
+
+  return {
+    phone: asString(row.employee_phone || row.trainee_phone),
+    designation: asString(row.employee_designation) || asString(row.role),
+  };
+}
+
+async function formatUserWithProfile(user: User, role: UserRole) {
+  return formatUser(user, role, await readProfileDetails(user.userId));
 }
 
 function avatarExtension(file: Express.Multer.File): ".png" | ".jpg" | ".webp" | null {
@@ -205,7 +256,7 @@ router.post("/auth/login", async (req, res): Promise<void> => {
 
   res.json({
     token,
-    user: formatUser({ ...user, lastLogin }, role),
+    user: await formatUserWithProfile({ ...user, lastLogin }, role),
   });
 });
 
@@ -244,7 +295,104 @@ router.get("/auth/me", requireAuth, async (req, res): Promise<void> => {
     return;
   }
 
-  res.json(formatUser(user, role));
+  res.json(await formatUserWithProfile(user, role));
+});
+
+router.patch("/auth/profile", requireAuth, async (req, res): Promise<void> => {
+  const fullName = asString(req.body?.fullName ?? req.body?.name).trim();
+  const phone = asString(req.body?.phone).trim();
+
+  if (!fullName) {
+    res.status(400).json({ error: "Name is required." });
+    return;
+  }
+  if (req.body?.email !== undefined || req.body?.designation !== undefined || req.body?.userId !== undefined || req.body?.role !== undefined || req.body?.status !== undefined) {
+    res.status(403).json({ error: "Protected profile fields can only be changed by an authorized administrator." });
+    return;
+  }
+  if (phone && !/^\d{10}$/.test(phone)) {
+    res.status(400).json({ error: "Please enter a valid 10-digit phone number." });
+    return;
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+
+    const updatedUserResult = await client.query<User>(`
+      UPDATE users
+      SET full_name = $1,
+          updated_at = NOW()
+      WHERE user_id = $2
+      RETURNING user_id AS "userId",
+                password_hash AS "passwordHash",
+                full_name AS "fullName",
+                email,
+                role,
+                status,
+                avatar_url AS "avatarUrl",
+                created_at AS "createdAt",
+                updated_at AS "updatedAt",
+                last_login AS "lastLogin"
+    `, [fullName, req.authUser!.userId]);
+
+    const updatedUser = updatedUserResult.rows[0];
+    if (!updatedUser) {
+      await client.query("ROLLBACK");
+      res.status(401).json({ error: "User not found" });
+      return;
+    }
+
+    const employeeResult = await client.query<{ employee_code: string }>(
+      "SELECT employee_code FROM employees WHERE user_id = $1",
+      [req.authUser!.userId],
+    );
+    if (employeeResult.rows[0]) {
+      await client.query(`
+        UPDATE employees
+        SET phone = $1,
+            updated_by = $2,
+            updated_at = NOW()
+        WHERE user_id = $2
+      `, [phone || null, req.authUser!.userId]);
+    } else {
+      await client.query(`
+        UPDATE trainees
+        SET phone = $1,
+            updated_by = $2,
+            updated_at = NOW()
+        WHERE user_id = $2
+      `, [phone || null, req.authUser!.userId]);
+    }
+
+    await client.query("COMMIT");
+
+    const role = normalizeUserRole(updatedUser.role);
+    if (!role) {
+      res.status(403).json({ error: UNSUPPORTED_ROLE_MESSAGE });
+      return;
+    }
+
+    const token = signAuthToken({
+      userId: updatedUser.userId,
+      email: updatedUser.email,
+      fullName: updatedUser.fullName,
+      role,
+    });
+
+    res.json({ token, user: await formatUserWithProfile(updatedUser, role) });
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    if ((error as { code?: string }).code === "23505") {
+      res.status(409).json({ error: "That email address is already in use." });
+      return;
+    }
+
+    req.log?.error({ err: error }, "Profile update failed");
+    res.status(503).json({ error: "Unable to update profile." });
+  } finally {
+    client.release();
+  }
 });
 
 router.post("/auth/password", requireAuth, async (req, res): Promise<void> => {
@@ -292,6 +440,103 @@ router.post("/auth/password", requireAuth, async (req, res): Promise<void> => {
     .where(eq(usersTable.userId, user.userId));
 
   res.json({ ok: true });
+});
+
+router.post("/auth/password/forgot", async (req, res): Promise<void> => {
+  const identifier = asString(req.body?.email ?? req.body?.userId).trim();
+  const genericMessage = "If the account exists, password reset instructions have been sent.";
+
+  if (!identifier) {
+    res.status(400).json({ error: "Enter your registered email or User ID." });
+    return;
+  }
+
+  try {
+    const result = await pool.query<User>(`
+      SELECT user_id AS "userId",
+             password_hash AS "passwordHash",
+             full_name AS "fullName",
+             email,
+             role,
+             status,
+             avatar_url AS "avatarUrl",
+             created_at AS "createdAt",
+             updated_at AS "updatedAt",
+             last_login AS "lastLogin"
+      FROM users
+      WHERE lower(email) = lower($1) OR upper(user_id) = upper($1)
+      LIMIT 1
+    `, [identifier]);
+
+    const user = result.rows[0];
+    if (user && isActiveStatus(user.status)) {
+      const rawToken = crypto.randomBytes(32).toString("base64url");
+      const tokenHash = hashResetToken(rawToken);
+      await pool.query(`
+        INSERT INTO password_reset_tokens (user_id, token_hash, expires_at)
+        VALUES ($1, $2, NOW() + ($3 || ' minutes')::interval)
+      `, [user.userId, tokenHash, PASSWORD_RESET_TTL_MINUTES]);
+
+      const resetUrl = `${appBaseUrl(req).replace(/\/$/, "")}/login?resetToken=${encodeURIComponent(rawToken)}`;
+      req.log?.info({
+        userId: user.userId,
+        resetUrl,
+        note: "Configure SMTP_EMAIL_FROM and SMTP provider integration to deliver this link by email.",
+      }, "Password reset link generated");
+    }
+
+    res.json({ ok: true, message: genericMessage });
+  } catch (error) {
+    req.log?.error({ err: error }, "Password reset request failed");
+    res.status(500).json({ error: "Unable to process password reset request." });
+  }
+});
+
+router.post("/auth/password/reset", async (req, res): Promise<void> => {
+  const token = asString(req.body?.token).trim();
+  const newPassword = asString(req.body?.newPassword);
+
+  if (!token || !newPassword) {
+    res.status(400).json({ error: "Reset token and new password are required." });
+    return;
+  }
+  if (!isStrongPassword(newPassword)) {
+    res.status(400).json({ error: PASSWORD_POLICY_MESSAGE });
+    return;
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const tokenHash = hashResetToken(token);
+    const tokenResult = await client.query<{ id: number; user_id: string; expires_at: Date; used_at: Date | null }>(`
+      SELECT id, user_id, expires_at, used_at
+      FROM password_reset_tokens
+      WHERE token_hash = $1
+      FOR UPDATE
+    `, [tokenHash]);
+
+    const resetToken = tokenResult.rows[0];
+    if (!resetToken || resetToken.used_at || new Date(resetToken.expires_at).getTime() <= Date.now()) {
+      await client.query("ROLLBACK");
+      res.status(400).json({ error: "This reset link is invalid or has expired." });
+      return;
+    }
+
+    const passwordHash = await bcrypt.hash(newPassword, 12);
+    await client.query("UPDATE users SET password_hash = $1, updated_at = NOW() WHERE user_id = $2", [passwordHash, resetToken.user_id]);
+    await client.query("UPDATE password_reset_tokens SET used_at = NOW() WHERE id = $1", [resetToken.id]);
+    await client.query("UPDATE password_reset_tokens SET used_at = NOW() WHERE user_id = $1 AND used_at IS NULL AND id <> $2", [resetToken.user_id, resetToken.id]);
+    await client.query("COMMIT");
+
+    res.json({ ok: true, message: "Password has been reset. Please sign in with the new password." });
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    req.log?.error({ err: error }, "Password reset failed");
+    res.status(500).json({ error: "Unable to reset password." });
+  } finally {
+    client.release();
+  }
 });
 
 router.post("/auth/avatar", requireAuth, handleAvatarUpload, async (req, res): Promise<void> => {

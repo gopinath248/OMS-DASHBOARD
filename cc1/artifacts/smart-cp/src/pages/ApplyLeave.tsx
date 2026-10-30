@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Upload, CalendarIcon, CheckCircle2 } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Upload, CalendarIcon, CheckCircle2, Pencil, Briefcase } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -9,6 +9,22 @@ import { Card, CardContent, CardHeader, CardTitle, CardFooter } from "@/componen
 import { useToast } from "@/hooks/use-toast";
 import { useLocation } from "wouter";
 import { apiJson } from "@/lib/api";
+
+type LeaveDuration = "" | "full" | "half";
+
+type MyLeaveRequest = {
+  id: string;
+  type: string;
+  startDate: string;
+  endDate: string;
+  startTime?: string;
+  endTime?: string;
+  halfDay?: boolean;
+  halfDayPeriod?: string;
+  duration: number;
+  reason: string;
+  status: string;
+};
 
 const LEAVE_BALANCES: Record<string, { label: string; remaining: number; color: string; bg: string; border: string }> = {
   Casual: { label: "Casual Leave", remaining: 5, color: "text-blue-900", bg: "bg-blue-50", border: "border-blue-100" },
@@ -21,8 +37,13 @@ export default function ApplyLeave() {
   const { toast } = useToast();
   const [, setLocation] = useLocation();
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [loadingRequests, setLoadingRequests] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [savedRequest, setSavedRequest] = useState<{ id: string; status: string } | null>(null);
+  const [myRequests, setMyRequests] = useState<MyLeaveRequest[]>([]);
+  const [editingRequest, setEditingRequest] = useState<MyLeaveRequest | null>(null);
+  const [onDutyForm, setOnDutyForm] = useState({ date: "", reason: "", supportingDocument: "" });
+  const [submittingOnDuty, setSubmittingOnDuty] = useState(false);
   const [form, setForm] = useState({
     type: "",
     startDate: "",
@@ -30,10 +51,33 @@ export default function ApplyLeave() {
     startTime: "09:00",
     endTime: "18:00",
     halfDay: false,
-    halfDayPeriod: "Morning",
+    halfDayPeriod: "",
+    leaveDuration: "" as LeaveDuration,
     reason: "",
   });
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const isSameDate = !!form.startDate && !!form.endDate && form.startDate === form.endDate;
+  const resetForm = () => {
+    setEditingRequest(null);
+    setForm({ type: "", startDate: "", endDate: "", startTime: "09:00", endTime: "18:00", halfDay: false, halfDayPeriod: "", leaveDuration: "", reason: "" });
+    setErrors({});
+  };
+
+  const loadMyRequests = async () => {
+    setLoadingRequests(true);
+    try {
+      const payload = await apiJson<{ leaveRequests: MyLeaveRequest[] }>("/leave-requests?scope=mine");
+      setMyRequests(payload.leaveRequests);
+    } catch {
+      // Leave form remains usable even if history cannot be loaded.
+    } finally {
+      setLoadingRequests(false);
+    }
+  };
+
+  useEffect(() => {
+    loadMyRequests();
+  }, []);
 
   const validate = () => {
     const e: Record<string, string> = {};
@@ -42,7 +86,8 @@ export default function ApplyLeave() {
     if (!form.endDate) e.endDate = "End date is required.";
     if (form.startDate && form.endDate && form.endDate < form.startDate)
       e.endDate = "End date must be after start date.";
-    if (form.startDate === form.endDate) {
+    if (form.startDate && form.endDate && form.startDate === form.endDate) {
+      if (!form.leaveDuration) e.leaveDuration = "Please select Full Day or Half Day.";
       const startMinutes = new Date(`2000-01-01T${form.startTime || "09:00"}:00`).getTime();
       const endMinutes = new Date(`2000-01-01T${form.endTime || "18:00"}:00`).getTime();
       if (Number.isFinite(startMinutes) && Number.isFinite(endMinutes) && endMinutes < startMinutes) {
@@ -56,7 +101,11 @@ export default function ApplyLeave() {
 
   const getLeaveDuration = () => {
     if (!form.startDate || !form.endDate) return 0;
-    if (form.halfDay) return 0.5;
+    if (form.startDate === form.endDate) {
+      if (form.leaveDuration === "full") return 1;
+      if (form.leaveDuration === "half") return 0.5;
+      return 0;
+    }
     const start = new Date(`${form.startDate}T${form.startTime || "09:00"}:00`);
     const end = new Date(`${form.endDate}T${form.endTime || "18:00"}:00`);
     if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) return 0;
@@ -75,26 +124,34 @@ export default function ApplyLeave() {
 
     try {
       const duration = getLeaveDuration();
-      const payload = await apiJson<{ leaveRequest: { id: string; status: string } }>("/leave-requests", {
-        method: "POST",
+      const halfDay = isSameDate && form.leaveDuration === "half";
+      const requestBody = {
+        type: form.type,
+        startDate: form.startDate,
+        endDate: form.endDate,
+        startTime: form.startTime,
+        endTime: form.endTime,
+        halfDay,
+        halfDayPeriod: isSameDate ? (halfDay ? "Half Day" : "Full Day") : "",
+        duration,
+        leaveDays: duration,
+        reason: form.reason.trim(),
+      };
+      const payload = await apiJson<{ leaveRequest: MyLeaveRequest }>(editingRequest ? `/leave-requests/${encodeURIComponent(editingRequest.id)}` : "/leave-requests", {
+        method: editingRequest ? "PATCH" : "POST",
         body: JSON.stringify({
-          type: form.type,
-          startDate: form.startDate,
-          endDate: form.endDate,
-          startTime: form.startTime,
-          endTime: form.endTime,
-          halfDay: form.halfDay,
-          halfDayPeriod: form.halfDayPeriod,
-          duration,
-          leaveDays: duration,
-          reason: form.reason.trim(),
+          ...requestBody,
         }),
       });
       setSavedRequest(payload.leaveRequest);
+      setMyRequests(prev => {
+        const withoutCurrent = prev.filter(request => request.id !== payload.leaveRequest.id);
+        return [payload.leaveRequest, ...withoutCurrent];
+      });
       setSubmitted(true);
       toast({
-        title: "Leave Request Submitted",
-        description: "Your request has been sent to your manager for approval.",
+        title: editingRequest ? "Leave Request Updated" : "Leave Request Submitted",
+        description: editingRequest ? "Your pending leave request has been updated." : "Your request has been sent to your manager for approval.",
       });
     } catch (error) {
       toast({
@@ -104,6 +161,55 @@ export default function ApplyLeave() {
       });
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const startEdit = (request: MyLeaveRequest) => {
+    if (request.status !== "Pending") return;
+    const singleDate = request.startDate === request.endDate;
+    const halfDay = Boolean(request.halfDay || request.duration === 0.5);
+    setEditingRequest(request);
+    setSubmitted(false);
+    setErrors({});
+    setForm({
+      type: request.type.replace(/\s+Leave$/i, ""),
+      startDate: request.startDate,
+      endDate: request.endDate,
+      startTime: request.startTime || "09:00",
+      endTime: request.endTime || "18:00",
+      halfDay,
+      halfDayPeriod: singleDate ? (halfDay ? "Half Day" : "Full Day") : "",
+      leaveDuration: singleDate ? (halfDay ? "half" : "full") : "",
+      reason: request.reason,
+    });
+  };
+
+  const submitOnDuty = async () => {
+    if (!onDutyForm.date || onDutyForm.reason.trim().length < 10) {
+      toast({ title: "On-duty details required", description: "Select a date and enter a reason of at least 10 characters.", variant: "destructive" });
+      return;
+    }
+
+    setSubmittingOnDuty(true);
+    try {
+      await apiJson<{ record: unknown }>("/attendance/on-duty", {
+        method: "POST",
+        body: JSON.stringify({
+          date: onDutyForm.date,
+          reason: onDutyForm.reason.trim(),
+          supportingDocument: onDutyForm.supportingDocument.trim(),
+        }),
+      });
+      setOnDutyForm({ date: "", reason: "", supportingDocument: "" });
+      toast({ title: "On Duty Request Submitted", description: "Your request has been saved for attendance review." });
+    } catch (error) {
+      toast({
+        title: "Unable to Submit On Duty",
+        description: error instanceof Error ? error.message : "Please try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setSubmittingOnDuty(false);
     }
   };
 
@@ -128,7 +234,7 @@ export default function ApplyLeave() {
             )}
             <p className="text-sm text-green-600">Your manager will review your request shortly. You'll be notified once a decision is made.</p>
             <div className="flex gap-3 pt-2">
-              <Button variant="outline" onClick={() => { setSubmitted(false); setForm({ type: "", startDate: "", endDate: "", startTime: "09:00", endTime: "18:00", halfDay: false, halfDayPeriod: "Morning", reason: "" }); }}>
+              <Button variant="outline" onClick={() => { setSubmitted(false); resetForm(); }}>
                 Submit Another
               </Button>
               <Button onClick={() => setLocation("/intern/dashboard")}>
@@ -144,7 +250,7 @@ export default function ApplyLeave() {
   return (
     <div className="max-w-2xl mx-auto space-y-6 pb-10">
       <div>
-        <h1 className="text-3xl font-bold tracking-tight">Apply for Leave</h1>
+        <h1 className="text-3xl font-bold tracking-tight">{editingRequest ? "Edit Leave Request" : "Apply for Leave"}</h1>
       </div>
 
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -161,9 +267,74 @@ export default function ApplyLeave() {
       </div>
 
       <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Pending Leave Requests</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {loadingRequests ? (
+            <p className="text-sm text-muted-foreground">Loading your requests...</p>
+          ) : myRequests.filter(request => request.status === "Pending").length === 0 ? (
+            <p className="text-sm text-muted-foreground">No pending leave requests available to edit.</p>
+          ) : (
+            myRequests.filter(request => request.status === "Pending").map(request => (
+              <div key={request.id} className="flex flex-col gap-3 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0">
+                  <p className="font-medium text-sm">{request.type.replace(/\s+Leave$/i, "")} Leave</p>
+                  <p className="text-xs text-muted-foreground">
+                    {request.startDate} to {request.endDate} · {request.duration} day{request.duration === 1 ? "" : "s"}
+                  </p>
+                  <p className="mt-1 truncate text-xs text-muted-foreground">{request.reason}</p>
+                </div>
+                <Button type="button" variant="outline" size="sm" className="gap-2" onClick={() => startEdit(request)}>
+                  <Pencil size={14} /> Edit
+                </Button>
+              </div>
+            ))
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base"><Briefcase size={17} /> On Duty Request</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <Label>Date <span className="text-destructive">*</span></Label>
+              <Input
+                type="date"
+                value={onDutyForm.date}
+                onChange={event => setOnDutyForm(prev => ({ ...prev, date: event.target.value }))}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>Supporting Document URL</Label>
+              <Input
+                placeholder="Optional document link"
+                value={onDutyForm.supportingDocument}
+                onChange={event => setOnDutyForm(prev => ({ ...prev, supportingDocument: event.target.value }))}
+              />
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <Label>Reason <span className="text-destructive">*</span></Label>
+            <Textarea
+              placeholder="Explain the official duty, location, or client/site visit."
+              value={onDutyForm.reason}
+              onChange={event => setOnDutyForm(prev => ({ ...prev, reason: event.target.value }))}
+            />
+          </div>
+          <Button type="button" onClick={submitOnDuty} disabled={submittingOnDuty}>
+            {submittingOnDuty ? "Submitting..." : "Submit On Duty Request"}
+          </Button>
+        </CardContent>
+      </Card>
+
+      <Card>
         <form onSubmit={handleSubmit} noValidate>
           <CardHeader>
-            <CardTitle>Leave Application Form</CardTitle>
+            <CardTitle>{editingRequest ? `Editing Request #${editingRequest.id}` : "Leave Application Form"}</CardTitle>
           </CardHeader>
           <CardContent className="space-y-5">
             <div className="space-y-1.5">
@@ -192,7 +363,14 @@ export default function ApplyLeave() {
                     id="start"
                     className={`pl-10 ${errors.startDate ? "border-destructive" : ""}`}
                     value={form.startDate}
-                    onChange={e => { setForm(f => ({ ...f, startDate: e.target.value })); setErrors(ev => ({ ...ev, startDate: "" })); }}
+                    onChange={e => {
+                      const startDate = e.target.value;
+                      setForm(f => {
+                        const sameDate = startDate && f.endDate && startDate === f.endDate;
+                        return { ...f, startDate, ...(sameDate ? {} : { halfDay: false, halfDayPeriod: "", leaveDuration: "" as LeaveDuration }) };
+                      });
+                      setErrors(ev => ({ ...ev, startDate: "", leaveDuration: "" }));
+                    }}
                     min={new Date().toISOString().split("T")[0]}
                   />
                 </div>
@@ -207,7 +385,14 @@ export default function ApplyLeave() {
                     id="end"
                     className={`pl-10 ${errors.endDate ? "border-destructive" : ""}`}
                     value={form.endDate}
-                    onChange={e => { setForm(f => ({ ...f, endDate: e.target.value })); setErrors(ev => ({ ...ev, endDate: "" })); }}
+                    onChange={e => {
+                      const endDate = e.target.value;
+                      setForm(f => {
+                        const sameDate = f.startDate && endDate && f.startDate === endDate;
+                        return { ...f, endDate, ...(sameDate ? {} : { halfDay: false, halfDayPeriod: "", leaveDuration: "" as LeaveDuration }) };
+                      });
+                      setErrors(ev => ({ ...ev, endDate: "", leaveDuration: "" }));
+                    }}
                     min={form.startDate || new Date().toISOString().split("T")[0]}
                   />
                 </div>
@@ -227,42 +412,41 @@ export default function ApplyLeave() {
               </div>
             </div>
 
-            <div className="space-y-2">
-              <Label>Leave Portion</Label>
-              <div className="flex flex-wrap gap-3">
-                {[
-                  { label: "0.5 Day", value: 0.5 },
-                  { label: "1 Day", value: 1 },
-                ].map((option) => (
-                  <label key={option.label} className="flex items-center gap-2 text-sm cursor-pointer">
-                    <input
-                      type="radio"
-                      name="halfDaySelection"
-                      checked={form.halfDay ? (option.value === 0.5 ? form.halfDayPeriod !== "Full Day" : form.halfDayPeriod === "Full Day") : false}
-                      onChange={() => {
-                        setForm(f => ({ ...f, halfDay: true, halfDayPeriod: option.value === 0.5 ? "Morning" : "Full Day" }));
-                        setErrors(ev => ({ ...ev, endTime: "" }));
-                      }}
-                    />
-                    {option.label}
-                  </label>
-                ))}
-                <label className="flex items-center gap-2 text-sm cursor-pointer">
-                  <input
-                    type="radio"
-                    name="halfDaySelection"
-                    checked={!form.halfDay}
-                    onChange={() => setForm(f => ({ ...f, halfDay: false, halfDayPeriod: "" }))}
-                  />
-                  Full Date Range
-                </label>
+            {isSameDate && (
+              <div className="space-y-2">
+                <Label>Leave Duration <span className="text-destructive">*</span></Label>
+                <div className="flex flex-wrap gap-4 rounded-lg border bg-muted/20 px-4 py-3">
+                  {[
+                    { label: "Full Day", value: "full" as LeaveDuration },
+                    { label: "Half Day", value: "half" as LeaveDuration },
+                  ].map((option) => (
+                    <label key={option.value} className="flex items-center gap-2 text-sm cursor-pointer">
+                      <input
+                        type="radio"
+                        name="leaveDuration"
+                        checked={form.leaveDuration === option.value}
+                        onChange={() => {
+                          setForm(f => ({
+                            ...f,
+                            leaveDuration: option.value,
+                            halfDay: option.value === "half",
+                            halfDayPeriod: option.value === "half" ? "Half Day" : "Full Day",
+                          }));
+                          setErrors(ev => ({ ...ev, leaveDuration: "" }));
+                        }}
+                      />
+                      {option.label}
+                    </label>
+                  ))}
+                </div>
+                {errors.leaveDuration && <p className="text-xs text-destructive">{errors.leaveDuration}</p>}
               </div>
-            </div>
+            )}
 
             {form.startDate && form.endDate && form.endDate >= form.startDate && (
               <div className="bg-muted/50 border rounded-lg px-4 py-3 text-sm text-muted-foreground">
                 Duration: <span className="font-semibold text-foreground">
-                  {form.halfDay ? "0.5 Day" : `${getLeaveDuration()} day(s)`}
+                  {getLeaveDuration()} day{getLeaveDuration() === 1 ? "" : "s"}
                 </span>
               </div>
             )}
@@ -300,11 +484,11 @@ export default function ApplyLeave() {
             </div>
           </CardContent>
           <CardFooter className="flex justify-between border-t p-6 bg-muted/20">
-            <Button variant="outline" type="button" onClick={() => setLocation("/intern/dashboard")}>
-              Cancel
+            <Button variant="outline" type="button" onClick={() => editingRequest ? resetForm() : setLocation("/intern/dashboard")}>
+              {editingRequest ? "Cancel Edit" : "Cancel"}
             </Button>
             <Button type="submit" disabled={isSubmitting}>
-              {isSubmitting ? "Submitting..." : "Submit Application"}
+              {isSubmitting ? (editingRequest ? "Saving..." : "Submitting...") : (editingRequest ? "Save Changes" : "Submit Application")}
             </Button>
           </CardFooter>
         </form>

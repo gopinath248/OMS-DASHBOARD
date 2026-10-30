@@ -116,7 +116,7 @@ function getReportData(type: string, filters: Filters): ReportResult {
         name, value: filteredLeaves.filter(leave => normalize(leave.status) === normalize(name)).length,
       }));
       const details = filteredLeaves.map(leave => ({
-        id: leave.id, employee: leave.employeeName ?? leave.internName, type: leave.type,
+        id: leave.id, resource: leave.employeeName ?? leave.internName, type: leave.type,
         startDate: leave.startDate, endDate: leave.endDate, status: leave.status, duration: leave.duration,
       }));
       return {
@@ -252,7 +252,7 @@ export default function Reports() {
   return (
     <div className="space-y-6 h-[calc(100vh-8rem)] flex flex-col">
       <div className="flex justify-between items-center shrink-0">
-        <h1 className="text-3xl font-bold tracking-tight">Reports & Analytics</h1>
+        <h1 className="text-3xl font-bold tracking-tight">Reports & Analysis</h1>
         <div className="flex gap-2">
           <Button variant="outline" size="icon" title="Print" onClick={() => window.print()}><Printer size={18} /></Button>
           <Button variant="outline" className="gap-2" onClick={() => setShareOpen(true)}><Share2 size={16} /> Share</Button>
@@ -281,7 +281,7 @@ export default function Reports() {
               <Input type="date" value={filters.toDate} onChange={event => updateFilter("toDate", event.target.value)} className="h-9 w-[10.5rem] min-w-[10.5rem] pr-8 text-sm" aria-label="To date" />
               <Select value={filters.role} onValueChange={value => updateFilter("role", value)}>
                 <SelectTrigger className="h-9 w-32 text-xs"><SelectValue placeholder="Role" /></SelectTrigger>
-                <SelectContent><SelectItem value="all">All Roles</SelectItem>{roleOptions.map(role => <SelectItem key={role} value={role}>{role}</SelectItem>)}</SelectContent>
+                <SelectContent><SelectItem value="all">All Roles</SelectItem>{roleOptions.map(role => <SelectItem key={role} value={role}>{role.toUpperCase() === "EMPLOYEE" ? "Resource" : role}</SelectItem>)}</SelectContent>
               </Select>
             </div>
           </CardHeader>

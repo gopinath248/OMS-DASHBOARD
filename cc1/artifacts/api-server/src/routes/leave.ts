@@ -2,6 +2,13 @@ import { Router, type IRouter } from "express";
 import { pool } from "@workspace/db";
 import { requireAuth } from "../middlewares/auth";
 import { emitToUser, emitToUsers } from "../lib/realtime";
+import {
+  calculateLeaveDuration,
+  checkOverlappingLeave,
+  getEmployeeLeaveBalance,
+} from "../lib/leaveCalculator";
+import { logAuditAction } from "../lib/auditLog";
+import { resourceCodeFromId } from "../lib/resource-id";
 
 const router: IRouter = Router();
 
@@ -10,7 +17,7 @@ type Queryable = {
   query: typeof pool.query;
 };
 
-const REVIEWER_ROLES = ["ADMIN", "HR", "MANAGER", "EMPLOYEE"];
+const REVIEWER_ROLES = ["ADMIN"];
 const FINAL_STATUSES = new Set(["Approved", "Rejected"]);
 
 function asString(value: unknown, fallback = "") {
@@ -50,10 +57,28 @@ function parseTimeMinutes(value: unknown) {
   return Math.min(23 * 60 + 59, Math.max(0, hours * 60 + minutes));
 }
 
+function parseBoolean(value: unknown) {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") return value === 1;
+  const normalized = asString(value).trim().toLowerCase();
+  if (["true", "1", "yes", "y"].includes(normalized)) return true;
+  if (["false", "0", "no", "n"].includes(normalized)) return false;
+  return false;
+}
+
 function numericLeaveDuration(value: unknown, fallback = 0) {
   if (value === null || value === undefined || value === "") return fallback;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function singleDateDurationSelection(halfDayValue: unknown, halfDayPeriodValue: unknown): "full" | "half" | "" {
+  const period = asString(halfDayPeriodValue).trim().toLowerCase();
+  if (["full", "full day", "1", "1 day"].includes(period)) return "full";
+  if (parseBoolean(halfDayValue) || ["half", "half day", "0.5", "0.5 day", "morning", "afternoon"].includes(period)) {
+    return "half";
+  }
+  return "";
 }
 
 function deriveLeaveDuration(startDate: string, endDate: string, startTime: unknown, endTime: unknown, halfDay: boolean, explicitDuration?: unknown, explicitLeaveDays?: unknown) {
@@ -80,12 +105,20 @@ function deriveLeaveDuration(startDate: string, endDate: string, startTime: unkn
 function durationDays(startDate: string, endDate: string, halfDay: boolean, startTime?: unknown, endTime?: unknown, explicitDuration?: unknown, explicitLeaveDays?: unknown) {
   if (halfDay) return 0.5;
   if (!startDate || !endDate) return 0;
+  if (startDate === endDate) {
+    const explicit = numericLeaveDuration(explicitLeaveDays, numericLeaveDuration(explicitDuration, NaN));
+    return Number.isFinite(explicit) && explicit > 0 ? Number(explicit) : 1;
+  }
   const computed = deriveLeaveDuration(startDate, endDate, startTime ?? "09:00", endTime ?? "18:00", false, explicitDuration, explicitLeaveDays);
   return computed > 0 ? computed : 0;
 }
 
 function isReviewer(role: string) {
   return REVIEWER_ROLES.includes(role.toUpperCase());
+}
+
+function isAdmin(role: string) {
+  return role.toUpperCase() === "ADMIN";
 }
 
 async function reviewerUserIds(excludeUserId?: string) {
@@ -122,9 +155,14 @@ async function insertLeaveChannelActivity(db: Queryable, message: string, actorU
 function mapLeave(row: DbRow) {
   const startDate = asDateString(row.start_date);
   const endDate = asDateString(row.end_date);
-  const halfDay = Boolean(row.half_day);
+  const halfDayPeriod = asString(row.half_day_period);
+  const selectedFullDay = halfDayPeriod.trim().toLowerCase() === "full day";
+  const halfDay = Boolean(row.half_day) && !selectedFullDay;
   const role = asString(row.role, "EMPLOYEE").toUpperCase();
   const applicantId = asString(row.employee_code) || asString(row.trainee_code) || asString(row.user_id);
+  const duration = selectedFullDay && startDate === endDate
+    ? 1
+    : durationDays(startDate, endDate, halfDay, row.start_time, row.end_time, row.duration ?? row.leave_days ?? undefined, row.leave_days ?? undefined);
 
   return {
     id: String(row.id),
@@ -134,15 +172,17 @@ function mapLeave(row: DbRow) {
     internName: asString(row.full_name),
     employeeName: asString(row.full_name),
     employeeId: applicantId,
+    resourceId: asString(row.resource_id),
+    resourceCode: row.resource_id ? resourceCodeFromId(asString(row.resource_id)) : "",
     email: asString(row.email),
     type: asString(row.leave_type),
     startDate,
     endDate,
     reason: asString(row.reason),
     status: asString(row.status, "Pending"),
-    duration: durationDays(startDate, endDate, halfDay, row.start_time, row.end_time, row.duration ?? row.leave_days ?? undefined, row.leave_days ?? undefined),
+    duration,
     halfDay,
-    halfDayPeriod: asString(row.half_day_period),
+    halfDayPeriod,
     submittedAt: row.created_at instanceof Date ? row.created_at.toISOString() : asString(row.created_at),
     decidedBy: asString(row.decided_by),
     decidedAt: row.decided_at instanceof Date ? row.decided_at.toISOString() : asString(row.decided_at),
@@ -164,7 +204,7 @@ async function findLeaveRows(viewerUserId: string, viewerRole: string, scope: "a
            lr.reason, lr.status, lr.duration, lr.leave_days, lr.decided_by, lr.decision_reason,
            lr.decided_at, lr.created_at, lr.updated_at, lr.half_day, lr.half_day_period,
            u.full_name, u.email, u.role::text AS role,
-           e.employee_code, t.trainee_code
+           e.employee_code, e.resource_id, t.trainee_code
     FROM leave_requests lr
     JOIN users u ON u.user_id = lr.user_id
     LEFT JOIN employees e ON e.user_id = lr.user_id
@@ -182,7 +222,7 @@ async function findLeaveById(id: number) {
            lr.reason, lr.status, lr.duration, lr.leave_days, lr.decided_by, lr.decision_reason,
            lr.decided_at, lr.created_at, lr.updated_at, lr.half_day, lr.half_day_period,
            u.full_name, u.email, u.role::text AS role,
-           e.employee_code, t.trainee_code
+           e.employee_code, e.resource_id, t.trainee_code
     FROM leave_requests lr
     JOIN users u ON u.user_id = lr.user_id
     LEFT JOIN employees e ON e.user_id = lr.user_id
@@ -204,6 +244,43 @@ router.get("/leave-requests", requireAuth, async (req, res): Promise<void> => {
   }
 });
 
+// GET /leave-requests/balance - View balance for authenticated user or specified user
+router.get("/leave-requests/balance", requireAuth, async (req, res): Promise<void> => {
+  const viewerUserId = req.authUser!.userId;
+  const viewerRole = req.authUser!.role;
+  const targetUserId = (viewerRole === "ADMIN" || viewerRole === "HR" || viewerRole === "MANAGER") && req.query.userId
+    ? asString(req.query.userId)
+    : viewerUserId;
+
+  try {
+    const balance = await getEmployeeLeaveBalance(targetUserId);
+    res.json({ balance });
+  } catch (error) {
+    req.log?.error({ err: error }, "Failed to fetch leave balance");
+    res.status(500).json({ error: "Unable to calculate leave balance." });
+  }
+});
+
+// POST /leave-requests/calculate - Calculate working days, duration, and holidays
+router.post("/leave-requests/calculate", requireAuth, async (req, res): Promise<void> => {
+  const startDate = asString(req.body?.startDate).trim();
+  const endDate = asString(req.body?.endDate).trim();
+  const halfDay = Boolean(req.body?.halfDay);
+
+  if (!startDate || !endDate) {
+    res.status(400).json({ error: "Start date and end date are required." });
+    return;
+  }
+
+  try {
+    const calculation = await calculateLeaveDuration(startDate, endDate, halfDay, true);
+    res.json({ calculation });
+  } catch (error) {
+    req.log?.error({ err: error }, "Failed to calculate leave");
+    res.status(500).json({ error: "Unable to calculate leave duration." });
+  }
+});
+
 router.post("/leave-requests", requireAuth, async (req, res): Promise<void> => {
   const leaveType = normalizeLeaveType(req.body?.type ?? req.body?.leaveType);
   const startDate = asString(req.body?.startDate).trim();
@@ -211,9 +288,26 @@ router.post("/leave-requests", requireAuth, async (req, res): Promise<void> => {
   const startTime = asString(req.body?.startTime ?? req.body?.start_time, "09:00").trim() || "09:00";
   const endTime = asString(req.body?.endTime ?? req.body?.end_time, "18:00").trim() || "18:00";
   const reason = asString(req.body?.reason).trim();
-  const halfDay = Boolean(req.body?.halfDay ?? req.body?.half_day);
-  const halfDayPeriod = asString(req.body?.halfDayPeriod ?? req.body?.half_day_period).trim() || null;
-  const explicitDuration = numericLeaveDuration(req.body?.duration ?? req.body?.leaveDays ?? req.body?.leave_days, NaN);
+  const requestedHalfDay = req.body?.halfDay ?? req.body?.half_day;
+  const requestedHalfDayPeriod = req.body?.halfDayPeriod ?? req.body?.half_day_period;
+
+  // Support Admin / HR applying on behalf of an employee
+  const isPrivileged = req.authUser!.role === "ADMIN" || req.authUser!.role === "HR" || req.authUser!.role === "MANAGER";
+  const requestedTargetUserId = asString(req.body?.userId ?? req.body?.employeeUserId ?? req.body?.employeeId).trim();
+  let targetUserId = req.authUser!.userId;
+
+  if (isPrivileged && requestedTargetUserId) {
+    // verify user exists
+    const userLookup = await pool.query<{ user_id: string }>(`
+      SELECT u.user_id FROM users u
+      LEFT JOIN employees e ON e.user_id = u.user_id
+      WHERE u.user_id = $1 OR e.employee_code = $1
+      LIMIT 1
+    `, [requestedTargetUserId]);
+    if (userLookup.rows[0]) {
+      targetUserId = userLookup.rows[0].user_id;
+    }
+  }
 
   if (!leaveType || !startDate || !endDate || !reason) {
     res.status(400).json({ error: "Leave type, start date, end date, and reason are required." });
@@ -232,9 +326,40 @@ router.post("/leave-requests", requireAuth, async (req, res): Promise<void> => {
     return;
   }
 
-  const finalDuration = deriveLeaveDuration(startDate, endDate, startTime, endTime, halfDay, explicitDuration, req.body?.leaveDays ?? req.body?.leave_days);
+  // Check overlapping leave
+  const overlapCheck = await checkOverlappingLeave(targetUserId, startDate, endDate);
+  if (overlapCheck.hasOverlap) {
+    res.status(400).json({ error: "You already have an active leave request covering this period." });
+    return;
+  }
+
+  const isSingleDate = startDate === endDate;
+  const durationSelection = isSingleDate ? singleDateDurationSelection(requestedHalfDay, requestedHalfDayPeriod) : "";
+  if (isSingleDate && !durationSelection) {
+    res.status(400).json({ error: "Leave duration is required for a single-date request." });
+    return;
+  }
+
+  const halfDay = isSingleDate && durationSelection === "half";
+  const halfDayPeriod = isSingleDate
+    ? (halfDay ? "Half Day" : "Full Day")
+    : null;
+
+  // Use calculation service
+  const calc = await calculateLeaveDuration(startDate, endDate, halfDay, true);
+  const finalDuration = calc.duration;
+
   if (!Number.isFinite(finalDuration) || finalDuration <= 0) {
     res.status(400).json({ error: "Leave duration must be greater than zero." });
+    return;
+  }
+
+  // Check leave balance
+  const currentBalance = await getEmployeeLeaveBalance(targetUserId);
+  if (finalDuration > currentBalance.available) {
+    res.status(400).json({
+      error: `Insufficient leave balance. You have ${currentBalance.available} days available, but requested ${finalDuration} days.`
+    });
     return;
   }
 
@@ -245,14 +370,15 @@ router.post("/leave-requests", requireAuth, async (req, res): Promise<void> => {
       INSERT INTO leave_requests (user_id, leave_type, start_date, end_date, start_time, end_time, reason, half_day, half_day_period, duration, leave_days)
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
       RETURNING id
-    `, [req.authUser!.userId, leaveType, startDate, endDate, startTime, endTime, reason, halfDay, halfDayPeriod, finalDuration, finalDuration]);
+    `, [targetUserId, leaveType, startDate, endDate, startTime, endTime, reason, halfDay, halfDayPeriod, finalDuration, finalDuration]);
 
     const reviewers = await reviewerUserIds(req.authUser!.userId);
     const applicantName = req.authUser!.fullName;
     const title = "Leave request submitted";
-    const notificationMessage = `${applicantName} submitted a ${leaveType} request.`;
+    const notificationMessage = `${applicantName} submitted a ${leaveType} request for ${finalDuration} day(s).`;
     const notifications = await insertNotifications(client, reviewers, title, notificationMessage);
-    await insertLeaveChannelActivity(client, "A leave request was submitted and is awaiting review.", req.authUser!.userId);
+    await insertLeaveChannelActivity(client, `A leave request was submitted by ${applicantName} (${finalDuration} days) and is awaiting review.`, req.authUser!.userId);
+
     await client.query("COMMIT");
 
     const leave = await findLeaveById(inserted.rows[0].id);
@@ -262,6 +388,14 @@ router.post("/leave-requests", requireAuth, async (req, res): Promise<void> => {
       emitToUser(asString(notification.user_id), "notification_created", notification);
     });
 
+    await logAuditAction(req.authUser!.userId, "SUBMIT_LEAVE", "leave_requests", String(inserted.rows[0].id), {
+      targetUserId,
+      leaveType,
+      startDate,
+      endDate,
+      duration: finalDuration,
+    });
+
     res.status(201).json({ leaveRequest: leave });
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
@@ -269,6 +403,131 @@ router.post("/leave-requests", requireAuth, async (req, res): Promise<void> => {
     res.status(503).json({ error: "Unable to submit leave request." });
   } finally {
     client.release();
+  }
+});
+
+// PATCH /leave-requests/:id - Edit pending request
+router.patch("/leave-requests/:id", requireAuth, async (req, res): Promise<void> => {
+  const leaveId = Number(req.params.id);
+  if (!leaveId) {
+    res.status(400).json({ error: "Invalid leave ID." });
+    return;
+  }
+
+  const current = await findLeaveById(leaveId);
+  if (!current) {
+    res.status(404).json({ error: "Leave request not found." });
+    return;
+  }
+
+  const viewerUserId = req.authUser!.userId;
+  const viewerRole = req.authUser!.role;
+  const isOwner = current.userId === viewerUserId;
+  const isAdminUser = viewerRole === "ADMIN" || viewerRole === "HR";
+
+  if (!isOwner && !isAdminUser) {
+    res.status(403).json({ error: "You are not authorized to edit this leave request." });
+    return;
+  }
+
+  if (current.status !== "Pending") {
+    res.status(400).json({ error: `Cannot edit a leave request with status "${current.status}". Only pending requests can be modified.` });
+    return;
+  }
+
+  const leaveType = req.body?.type || req.body?.leaveType ? normalizeLeaveType(req.body.type || req.body.leaveType) : current.type;
+  const startDate = asString(req.body?.startDate).trim() || current.startDate;
+  const endDate = asString(req.body?.endDate).trim() || current.endDate;
+  const reason = asString(req.body?.reason).trim() || current.reason;
+  const halfDay = req.body?.halfDay !== undefined ? Boolean(req.body.halfDay) : current.halfDay;
+
+  if (endDate < startDate) {
+    res.status(400).json({ error: "End date must be after start date." });
+    return;
+  }
+
+  const overlap = await checkOverlappingLeave(current.userId, startDate, endDate, leaveId);
+  if (overlap.hasOverlap) {
+    res.status(400).json({ error: "This revised period overlaps with another active leave request." });
+    return;
+  }
+
+  const calc = await calculateLeaveDuration(startDate, endDate, halfDay, true);
+  const finalDuration = calc.duration;
+
+  const balance = await getEmployeeLeaveBalance(current.userId);
+  if (finalDuration > balance.available + current.duration) {
+    res.status(400).json({ error: `Insufficient leave balance. You have ${balance.available} days available.` });
+    return;
+  }
+
+  try {
+    await pool.query(`
+      UPDATE leave_requests
+      SET leave_type = $1, start_date = $2, end_date = $3, reason = $4,
+          half_day = $5, duration = $6, leave_days = $6, updated_at = NOW()
+      WHERE id = $7
+    `, [leaveType, startDate, endDate, reason, halfDay, finalDuration, leaveId]);
+
+    const updated = await findLeaveById(leaveId);
+    await logAuditAction(viewerUserId, "EDIT_LEAVE", "leave_requests", String(leaveId), {
+      oldDuration: current.duration,
+      newDuration: finalDuration,
+    });
+
+    res.json({ leaveRequest: updated });
+  } catch (error) {
+    req.log?.error({ err: error }, "Failed to update leave request");
+    res.status(500).json({ error: "Unable to update leave request." });
+  }
+});
+
+// POST /leave-requests/:id/cancel - Cancel pending or approved request
+router.post("/leave-requests/:id/cancel", requireAuth, async (req, res): Promise<void> => {
+  const leaveId = Number(req.params.id);
+  if (!leaveId) {
+    res.status(400).json({ error: "Invalid leave ID." });
+    return;
+  }
+
+  const current = await findLeaveById(leaveId);
+  if (!current) {
+    res.status(404).json({ error: "Leave request not found." });
+    return;
+  }
+
+  const viewerUserId = req.authUser!.userId;
+  const isOwner = current.userId === viewerUserId;
+  const isAdminUser = req.authUser!.role === "ADMIN" || req.authUser!.role === "HR";
+
+  if (!isOwner && !isAdminUser) {
+    res.status(403).json({ error: "You are not authorized to cancel this leave request." });
+    return;
+  }
+
+  if (current.status === "Cancelled") {
+    res.status(400).json({ error: "Leave request is already cancelled." });
+    return;
+  }
+
+  try {
+    await pool.query(`
+      UPDATE leave_requests
+      SET status = 'Cancelled', updated_at = NOW()
+      WHERE id = $1
+    `, [leaveId]);
+
+    const updated = await findLeaveById(leaveId);
+    await logAuditAction(viewerUserId, "CANCEL_LEAVE", "leave_requests", String(leaveId), { previousStatus: current.status });
+
+    const reviewers = await reviewerUserIds();
+    emitToUsers(reviewers, "leave_request_rejected", { leave: updated });
+    emitToUser(current.userId, "leave_request_rejected", { leave: updated });
+
+    res.json({ leaveRequest: updated, message: "Leave request cancelled." });
+  } catch (error) {
+    req.log?.error({ err: error }, "Failed to cancel leave request");
+    res.status(500).json({ error: "Unable to cancel leave request." });
   }
 });
 
@@ -285,7 +544,7 @@ router.patch("/leave-requests/:id/status", requireAuth, async (req, res): Promis
     res.status(400).json({ error: "A rejection reason is required." });
     return;
   }
-  if (!isReviewer(req.authUser!.role)) {
+  if (!isAdmin(req.authUser!.role)) {
     res.status(403).json({ error: "You are not allowed to process leave requests." });
     return;
   }
@@ -328,6 +587,11 @@ router.patch("/leave-requests/:id/status", requireAuth, async (req, res): Promis
     emitToUsers(reviewers, eventName, { leave });
     notifications.forEach((notification) => {
       emitToUser(asString(notification.user_id), "notification_created", notification);
+    });
+
+    await logAuditAction(req.authUser!.userId, status === "Approved" ? "APPROVE_LEAVE" : "REJECT_LEAVE", "leave_requests", String(leaveId), {
+      decisionReason,
+      applicantUserId: current.userId,
     });
 
     res.json({ leaveRequest: leave });

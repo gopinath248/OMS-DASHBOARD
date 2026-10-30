@@ -1,0 +1,58 @@
+{
+  "generatedAt": "2026-10-29T11:50:00Z",
+  "generatedOnPlatform": "win32",
+  "projectType": "webapp",
+  "setup": [],
+  "assertions": [
+    {
+      "name": "workspace-typecheck",
+      "kind": "process",
+      "command": "corepack",
+      "args": ["pnpm", "run", "typecheck"],
+      "verificationMethod": "exit-code",
+      "expected": "0",
+      "timeoutSeconds": 600
+    },
+    {
+      "name": "smart-cp-production-build",
+      "kind": "process",
+      "command": "corepack",
+      "args": ["pnpm", "--filter", "@workspace/smart-cp", "build"],
+      "verificationMethod": "exit-code",
+      "expected": "0",
+      "timeoutSeconds": 600
+    },
+    {
+      "name": "api-server-typecheck",
+      "kind": "process",
+      "command": "corepack",
+      "args": ["pnpm", "--filter", "@workspace/api-server", "typecheck"],
+      "verificationMethod": "exit-code",
+      "expected": "0",
+      "timeoutSeconds": 300
+    },
+    {
+      "name": "tests-pass",
+      "kind": "process",
+      "command": "corepack",
+      "args": ["pnpm", "--filter", "@workspace/api-server", "test"],
+      "verificationMethod": "test-results",
+      "expected": "0",
+      "timeoutSeconds": 300
+    },
+    {
+      "name": "smart-cp-home-serves",
+      "kind": "http-probe",
+      "startCommand": "corepack",
+      "startArgs": ["pnpm", "run", "dev"],
+      "cwd": "artifacts/smart-cp",
+      "env": {
+        "PORT": "19316"
+      },
+      "url": "http://127.0.0.1:19316/",
+      "verificationMethod": "http-status",
+      "expected": "200",
+      "timeoutSeconds": 120
+    }
+  ]
+}

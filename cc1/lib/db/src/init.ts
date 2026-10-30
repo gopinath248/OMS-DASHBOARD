@@ -39,6 +39,11 @@ const CREATE_TABLE_STATEMENTS = [
   `UPDATE users SET role = 'EMPLOYEE'::user_role WHERE role::text = 'Employee'`,
   `UPDATE users SET role = 'INTERN'::user_role WHERE role::text IN ('Intern', 'TRAINEE')`,
   `CREATE UNIQUE INDEX IF NOT EXISTS users_user_id_upper_idx ON users (UPPER(user_id))`,
+  `CREATE TABLE IF NOT EXISTS staff_user_id_sequences (
+    name_prefix TEXT PRIMARY KEY,
+    last_sequence BIGINT NOT NULL DEFAULT 0 CHECK (last_sequence >= 0),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
   `CREATE TABLE IF NOT EXISTS departments (
     id SERIAL PRIMARY KEY,
     name TEXT NOT NULL UNIQUE,
@@ -49,6 +54,7 @@ const CREATE_TABLE_STATEMENTS = [
     id SERIAL PRIMARY KEY,
     user_id TEXT NOT NULL UNIQUE REFERENCES users(user_id) ON DELETE CASCADE,
     employee_code TEXT NOT NULL UNIQUE,
+    resource_id TEXT,
     department_id INTEGER REFERENCES departments(id) ON DELETE SET NULL,
     designation TEXT,
     phone TEXT,
@@ -59,6 +65,72 @@ const CREATE_TABLE_STATEMENTS = [
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`,
+  `ALTER TABLE employees ADD COLUMN IF NOT EXISTS resource_id TEXT`,
+  `CREATE TABLE IF NOT EXISTS employee_resource_id_sequences (
+    id SMALLINT PRIMARY KEY CHECK (id = 1),
+    last_sequence BIGINT NOT NULL DEFAULT 0 CHECK (last_sequence >= 0),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
+  `WITH ranked_resource_ids AS (
+    SELECT id, resource_id,
+           ROW_NUMBER() OVER (PARTITION BY resource_id ORDER BY id) AS duplicate_rank
+    FROM employees
+    WHERE CASE
+      WHEN resource_id ~ '^CCGHTS-RES-[0-9]{3,}$' THEN
+        SUBSTRING(resource_id FROM 12)::NUMERIC BETWEEN 1 AND 9223372036854775807
+        AND resource_id = 'CCGHTS-RES-' || LPAD(SUBSTRING(resource_id FROM 12)::NUMERIC::TEXT, 3, '0')
+      ELSE FALSE
+    END
+  ),
+  kept_resource_ids AS (
+    SELECT id, resource_id, SUBSTRING(resource_id FROM 12)::BIGINT AS sequence_number
+    FROM ranked_resource_ids
+    WHERE duplicate_rank = 1
+  ),
+  resources_needing_ids AS (
+    SELECT e.id, ROW_NUMBER() OVER (ORDER BY e.id) AS row_number
+    FROM employees e
+    WHERE NOT EXISTS (SELECT 1 FROM kept_resource_ids k WHERE k.id = e.id)
+  ),
+  available_sequences AS (
+    SELECT candidate.sequence_number, ROW_NUMBER() OVER (ORDER BY candidate.sequence_number) AS row_number
+    FROM GENERATE_SERIES(
+      1::BIGINT,
+      (SELECT COUNT(*) FROM kept_resource_ids) + (SELECT COUNT(*) FROM resources_needing_ids)
+    ) AS candidate(sequence_number)
+    WHERE NOT EXISTS (SELECT 1 FROM kept_resource_ids k WHERE k.sequence_number = candidate.sequence_number)
+  ),
+  assigned_resource_ids AS (
+    SELECT needs.id,
+           'CCGHTS-RES-' || LPAD(available.sequence_number::TEXT, 3, '0') AS resource_id
+    FROM resources_needing_ids needs
+    JOIN available_sequences available USING (row_number)
+  )
+  UPDATE employees e
+  SET resource_id = COALESCE(kept.resource_id, assigned.resource_id)
+  FROM employees existing
+  LEFT JOIN kept_resource_ids kept ON kept.id = existing.id
+  LEFT JOIN assigned_resource_ids assigned ON assigned.id = existing.id
+  WHERE e.id = existing.id
+    AND e.resource_id IS DISTINCT FROM COALESCE(kept.resource_id, assigned.resource_id)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS employees_resource_id_uidx ON employees(resource_id)`,
+  `ALTER TABLE employees ALTER COLUMN resource_id SET NOT NULL`,
+  `DO $$ BEGIN
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_constraint
+      WHERE conname = 'employees_resource_id_format_chk'
+        AND conrelid = 'employees'::regclass
+    ) THEN
+      ALTER TABLE employees ADD CONSTRAINT employees_resource_id_format_chk
+        CHECK (resource_id ~ '^CCGHTS-RES-[0-9]{3,}$');
+    END IF;
+  END $$`,
+  `INSERT INTO employee_resource_id_sequences (id, last_sequence)
+   SELECT 1, COALESCE(MAX(SUBSTRING(resource_id FROM 12)::BIGINT), 0)
+   FROM employees
+   ON CONFLICT (id) DO UPDATE SET
+     last_sequence = GREATEST(employee_resource_id_sequences.last_sequence, EXCLUDED.last_sequence),
+     updated_at = NOW()`,
   `CREATE TABLE IF NOT EXISTS trainees (
     id SERIAL PRIMARY KEY,
     user_id TEXT NOT NULL UNIQUE REFERENCES users(user_id) ON DELETE CASCADE,
@@ -115,6 +187,27 @@ const CREATE_TABLE_STATEMENTS = [
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE(project_id, user_id)
   )`,
+  `CREATE TABLE IF NOT EXISTS project_comments (
+    id SERIAL PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    task_id INTEGER REFERENCES tasks(id) ON DELETE CASCADE,
+    author_user_id TEXT REFERENCES users(user_id) ON DELETE SET NULL,
+    body TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    deleted_at TIMESTAMPTZ
+  )`,
+  `CREATE TABLE IF NOT EXISTS project_attachments (
+    id SERIAL PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    task_id INTEGER REFERENCES tasks(id) ON DELETE CASCADE,
+    file_name TEXT NOT NULL,
+    file_path TEXT NOT NULL,
+    file_type TEXT NOT NULL,
+    file_size INTEGER NOT NULL,
+    uploaded_by TEXT REFERENCES users(user_id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
   `CREATE TABLE IF NOT EXISTS sprints (
     id SERIAL PRIMARY KEY,
     project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE,
@@ -127,6 +220,9 @@ const CREATE_TABLE_STATEMENTS = [
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`,
+  `ALTER TABLE sprints ADD COLUMN IF NOT EXISTS sprint_slot INTEGER`,
+  `ALTER TABLE sprints ADD COLUMN IF NOT EXISTS conflict_flag BOOLEAN NOT NULL DEFAULT FALSE`,
+  `CREATE INDEX IF NOT EXISTS sprints_project_start_slot_idx ON sprints(project_id, start_date, sprint_slot)`,
   `CREATE TABLE IF NOT EXISTS tasks (
     id SERIAL PRIMARY KEY,
     project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
@@ -142,6 +238,18 @@ const CREATE_TABLE_STATEMENTS = [
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`,
+  `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS work_item_type TEXT NOT NULL DEFAULT 'TASK'`,
+  `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS severity TEXT`,
+  `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS steps_to_reproduce TEXT`,
+  `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS expected_result TEXT`,
+  `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS actual_result TEXT`,
+  `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS start_date DATE`,
+  `DO $$ BEGIN
+    ALTER TABLE tasks ADD CONSTRAINT tasks_work_item_type_check
+      CHECK (work_item_type IN ('TICKET', 'REQUEST', 'BUG', 'TASK'));
+  EXCEPTION WHEN duplicate_object THEN NULL;
+  END $$`,
+  `CREATE INDEX IF NOT EXISTS tasks_project_type_id_idx ON tasks(project_id, work_item_type, id)`,
   `CREATE TABLE IF NOT EXISTS leave_requests (
     id SERIAL PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
@@ -266,6 +374,14 @@ const CREATE_TABLE_STATEMENTS = [
     read_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`,
+  `CREATE TABLE IF NOT EXISTS password_reset_tokens (
+    id SERIAL PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at TIMESTAMPTZ NOT NULL,
+    used_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`,
   `CREATE TABLE IF NOT EXISTS chat_messages (
     id SERIAL PRIMARY KEY,
     sender_id TEXT REFERENCES users(user_id) ON DELETE SET NULL,
@@ -312,7 +428,7 @@ const CREATE_TABLE_STATEMENTS = [
     ('channel:announcements', 'channel', 'Announcements', 'Official company announcements and policy updates', 'Megaphone'),
     ('channel:leave-requests', 'channel', 'Leave Requests', 'Leave approvals, rejections, and status updates', 'CalendarDays'),
     ('channel:project-updates', 'channel', 'Project Updates', 'Project progress, milestones, and blockers', 'FolderOpen'),
-    ('channel:sprint-updates', 'channel', 'Sprint Updates', 'Sprint ceremonies, stories, and velocity tracking', 'Kanban'),
+    ('channel:sprint-updates', 'channel', 'Sprint Updates', 'Sprint ceremonies, tickets, and velocity tracking', 'Kanban'),
     ('channel:general', 'channel', 'General', 'General discussion, water-cooler chats', 'Hash'),
     ('channel:hr-updates', 'channel', 'HR Updates', 'HR policies, onboarding, performance news', 'Users'),
     ('channel:task-completions', 'channel', 'Task Completions', 'Task done notifications and recognition', 'CheckCircle2')
@@ -357,6 +473,9 @@ const CREATE_TABLE_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS employees_department_id_idx ON employees(department_id)`,
   `CREATE INDEX IF NOT EXISTS trainees_department_id_idx ON trainees(department_id)`,
   `CREATE INDEX IF NOT EXISTS project_members_user_id_idx ON project_members(user_id)`,
+  `CREATE INDEX IF NOT EXISTS project_comments_project_idx ON project_comments(project_id, created_at)`,
+  `CREATE INDEX IF NOT EXISTS project_attachments_project_idx ON project_attachments(project_id, created_at)`,
+  `CREATE INDEX IF NOT EXISTS password_reset_tokens_user_idx ON password_reset_tokens(user_id)`,
   `CREATE INDEX IF NOT EXISTS tasks_assigned_to_idx ON tasks(assigned_to)`,
   `CREATE INDEX IF NOT EXISTS tasks_status_idx ON tasks(status)`,
   `CREATE INDEX IF NOT EXISTS leave_requests_user_id_idx ON leave_requests(user_id)`,
@@ -418,6 +537,8 @@ export async function ensureDatabaseReady() {
       "trainees",
       "projects",
       "project_members",
+      "project_comments",
+      "project_attachments",
       "sprints",
       "tasks",
       "leave_requests",
@@ -426,6 +547,7 @@ export async function ensureDatabaseReady() {
       "employee_salary_profiles",
       "salary_assignments",
       "notifications",
+      "password_reset_tokens",
       "chat_conversations",
       "chat_conversation_members",
       "chat_messages",

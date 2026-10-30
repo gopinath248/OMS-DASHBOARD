@@ -1,0 +1,156 @@
+{
+  "planHash": "44f9dc5db576e367a4e35d5ff3302b14c26f5af66c72920bda03112aab9ea312",
+  "phase": "standalone",
+  "recordedAtUtc": "2026-10-29T12:25:49.3080636Z",
+  "retryCount": 2,
+  "resetBaseline": false,
+  "complete": true,
+  "result": {
+    "setupSucceeded": true,
+    "setupDurationMs": 0,
+    "setupFailureOutput": null,
+    "assertions": [
+      {
+        "name": "workspace-typecheck",
+        "kind": "process",
+        "verificationMethod": "exit-code",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": 0,
+        "outputSample": "\r\n\u003E workspace@0.0.0 typecheck D:\\corecodeGHS (1)\\corecodeGHS\\cc1\r\n\u003E corepack pnpm run typecheck:libs \u0026\u0026 corepack pnpm -r --filter \u0022./artifacts/**\u0022 --filter \u0022./scripts\u0022 --if-present run typecheck\r\n\r\n\r\n\u003E workspace@0.0.0 typecheck:libs D:\\corecodeGHS (1)\\corecodeGHS\\cc1\r\n\u003E tsc --build\r\n\r\nNo projects matched the filters in \u0022D:\\corecodeGHS (1)\\corecodeGHS\\cc1\u0022\r\n",
+        "durationMs": 8744
+      },
+      {
+        "name": "smart-cp-production-build",
+        "kind": "process",
+        "verificationMethod": "exit-code",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": 0,
+        "outputSample": "No projects matched the filters \u0022D:\\corecodeGHS (1)\\corecodeGHS\\cc1\u0022 in \u0022D:\\corecodeGHS (1)\\corecodeGHS\\cc1\u0022\r\n\r\n\u003E @workspace/smart-cp@0.0.0 build D:\\corecodeGHS (1)\\corecodeGHS\\cc1\\artifacts\\smart-cp\r\n\u003E vite --configLoader runner build --config vite.config.ts\r\n\r\n\u001B[36mvite v7.3.3 \u001B[32mbuilding client environment for production...\u001B[36m\u001B[39m\r\ntransforming...\r\n\u001B[32m\u2713\u001B[39m 2898 modules transformed.\r\nrendering chunks...\r\ncomputing gzip size...\r\n\u001B[2mdist/public/\u001B[22m\u001B[32mindex.html                 \u001B[39m\u001B[1m\u001B[2m    1.45 kB\u001B[22m\u001B[1m\u001B[22m\u001B[2m \u2502 gzip:   0.55 kB\u001B[22m\r\n\u001B[2mdist/public/\u001B[22m\u001B[35massets/index-3wZgk8l-.css  \u001B[39m\u001B[1m\u001B[2m  154.62 kB\u001B[22m\u001B[1m\u001B[22m\u001B[2m \u2502 gzip:  23.70 kB\u001B[22m\r\n\u001B[2mdist/public/\u001B[22m\u001B[36massets/index-BnjzhnLg.js   \u001B[39m\u001B[1m\u001B[2m1,562.84 kB\u001B[22m\u001B[1m\u001B[22m\u001B[2m \u2502 gzip: 431.08 kB\u001B[22m\r\n\u001B[32m\u2713 built in 1m 18s\u001B[39m\r\n",
+        "durationMs": 85302
+      },
+      {
+        "name": "api-server-typecheck",
+        "kind": "process",
+        "verificationMethod": "exit-code",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": 0,
+        "outputSample": "No projects matched the filters \u0022D:\\corecodeGHS (1)\\corecodeGHS\\cc1\u0022 in \u0022D:\\corecodeGHS (1)\\corecodeGHS\\cc1\u0022\r\n\r\n\u003E @workspace/api-server@0.0.0 typecheck D:\\corecodeGHS (1)\\corecodeGHS\\cc1\\artifacts\\api-server\r\n\u003E tsc -p tsconfig.json --noEmit\r\n\r\n",
+        "durationMs": 16216
+      },
+      {
+        "name": "tests-pass",
+        "kind": "process",
+        "verificationMethod": "test-results",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": 0,
+        "outputSample": "No projects matched the filters \u0022D:\\corecodeGHS (1)\\corecodeGHS\\cc1\u0022 in \u0022D:\\corecodeGHS (1)\\corecodeGHS\\cc1\u0022\r\n\r\n\u003E @workspace/api-server@0.0.0 test D:\\corecodeGHS (1)\\corecodeGHS\\cc1\\artifacts\\api-server\r\n\u003E node --import tsx --test src/lib/work-items.test.ts src/lib/staff-user-id.test.ts\r\n\r\nTAP version 13\r\n# Subtest: normalizes every name part and removes spacing and punctuation\r\nok 1 - normalizes every name part and removes spacing and punctuation\r\n  ---\r\n  duration_ms: 7.6611\r\n  type: \u0027test\u0027\r\n  ...\r\n# Subtest: formats a padded sequential ID without truncating values above 999\r\nok 2 - formats a padded sequential ID without truncating values above 999\r\n  ---\r\n  duration_ms: 0.7599\r\n  type: \u0027test\u0027\r\n  ...\r\n# Subtest: finds the highest existing sequence for the normalized name prefix\r\nok 3 - finds the highest existing sequence for the normalized name prefix\r\n  ---\r\n  duration_ms: 1.0317\r\n  type: \u0027test\u0027\r\n  ...\r\n# Subtest: rejects names containing no letters or numbers\r\nok 4 - rejects names containing no letters or numbers\r\n  ---\r\n  duration_ms: 1.7519\r\n  type: \u0027test\u0027\r\n  ...\r\n# Subtest: formats each work-item ID with the database sequence and creation month\r\nok 5 - formats each work-item ID with the database sequence and creation month\r\n  ---\r\n  duration_ms: 10.4875\r\n  type: \u0027test\u0027\r\n  ...\r\n# Subtest: allows only configured statuses and work-item transitions\r\nok 6 - allows only configured statuses and work-item transitions\r\n  ---\r\n  duration_ms: 0.9654\r\n  type: \u0027test\u0027\r\n  ...\r\n1..6\r\n# tests 6\r\n# suites 0\r\n# pass 6\r\n# fail 0\r\n# cancelled 0\r\n# skipped 0\r\n# todo 0\r\n# duration_ms 1527.6002\r\n",
+        "durationMs": 3836,
+        "testResults": {
+          "testFramework": "unknown",
+          "runnerDetectedFrom": "none",
+          "testsTotal": 0,
+          "testsPassed": 0,
+          "testsFailed": 0,
+          "testsSkipped": 0,
+          "parseFailed": true
+        }
+      },
+      {
+        "name": "smart-cp-home-serves",
+        "kind": "http-probe",
+        "verificationMethod": "http-status",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": null,
+        "outputSample": "HTTP 200\n\u003C!DOCTYPE html\u003E\n\u003Chtml lang=\u0022en\u0022\u003E\n  \u003Chead\u003E\n    \u003Cscript type=\u0022module\u0022\u003E\nimport { createHotContext } from \u0022/@vite/client\u0022;\nconst hot = createHotContext(\u0022/__dummy__runtime-error-plugin\u0022);\n\nfunction sendError(error) {\n  if (!(error instanceof Error)) {\n    error = new Error(\u0022(unknown runtime error)\u0022);\n  }\n  const serialized = {\n    message: error.message,\n    stack: error.stack,\n  };\n  hot.send(\u0022runtime-error-plugin:error\u0022, serialized);\n}\n\n// Only notify the parent frame after the server confirms the error passed\n// the filter and the overlay will be shown.\nhot.on(\u0022runtime-error-plugin:notify-parent\u0022, () =\u003E {\n  try {\n    window.parent.postMessage({ type: \u0022runtime-error\u0022, id: null }, \u0022*\u0022);\n  } catch (_) {}\n});\n\nwindow.addEventListener(\u0022error\u0022, (evt) =\u003E {\n  sendError(evt.error);\n});\n\nwindow.addEventListener(\u0022unhandledrejection\u0022, (evt) =\u003E {\n  sendError(evt.reason);\n});\n\u003C/script\u003E\n\n    \u003Cscript type=\u0022module\u0022\u003Eimport { injectIntoGlobalHook } from \u0022/@react-refresh\u0022;\ninjectIntoGlobalHook(window);\nwindow.$RefreshReg$ = () =\u003E {};\nwindow.$RefreshSig$ = () =\u003E (type) =\u003E type;\u003C/script\u003E\n\n    \u003Cscript type=\u0022module\u0022 src=\u0022/@vite/client\u0022\u003E\u003C/script\u003E\n\n    \u003Cmeta charset=\u0022UTF-8\u0022 /\u003E\n    \u003Cmeta name=\u0022viewport\u0022 content=\u0022width=device-width, initial-scale=1.0, maximum-scale=1\u0022 /\u003E\n    \u003Ctitle\u003EIntern Management Suite\u003C/title\u003E\n    \u003Cmeta name=\u0022description\u0022 content=\u0022Intern Management Suite \u2014 built on Replit. Update this description to reflect the app.\u0022 /\u003E\n    \u003Cmeta name=\u0022robots\u0022 content=\u0022index, follow\u0022 /\u003E\n    \u003Cmeta property=\u0022og:title\u0022 content=\u0022Intern Management Suite\u0022 /\u003E\n    \u003Cmeta property=\u0022og:description\u0022 content=\u0022Intern Management Suite \u2014 built on Replit. Update this description to reflect the app.\u0022 /\u003E\n    \u003Cmeta property=\u0022og:type\u0022 content=\u0022website\u0022 /\u003E\n    \u003Cmeta name=\u0022twitter:card\u0022 content=\u0022summary_large_image\u0022 /\u003E\n    \u003Cmeta name=\u0022twitter:title\u0022 content=\u0022Intern Management Suite\u0022 /\u003E\n    \u003Cmeta name=\u0022twitter:description\u0022 content=\u0022Intern Management Suite \u2014 built on Replit. Update this description to reflect the app.\u0022 /\u003E\n    \u003Clink rel=\u0022icon\u0022 type=\u0022image/svg\u002Bxml\u0022 href=\u0022/favicon.svg\u0022 /\u003E\n    \u003Clink rel=\u0022preconnect\u0022 href=\u0022https://fonts.googleapis.com\u0022\u003E\n    \u003Clink rel=\u0022preconnect\u0022 href=\u0022https://fonts.gstatic.com\u0022 crossorigin\u003E\n    \u003Clink href=\u0022https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700\u0026display=swap\u0022 rel=\u0022stylesheet\u0022\u003E\n  \u003C/head\u003E\n  \u003Cbody\u003E\n    \u003Cdiv id=\u0022root\u0022\u003E\u003C/div\u003E\n    \u003Cscript type=\u0022module\u0022 src=\u0022/src/main.tsx\u0022\u003E\u003C/script\u003E\n  \u003C/body\u003E\n\u003C/html\u003E\n\n--- server output ---\n\r\n\u003E @workspace/smart-cp@0.0.0 dev D:\\corecodeGHS (1)\\corecodeGHS\\cc1\\artifacts\\smart-cp\r\n\u003E vite --configLoader runner --config vite.config.ts --host 0.0.0.0\r\n\r\n\r\n  \u001B[32m\u001B[1mVITE\u001B[22m v7.3.3\u001B[39m  \u001B[2mready in \u001B[0m\u001B[1m3286\u001B[22m\u001B[2m\u001B[0m ms\u001B[22m\r\n\r\n  \u001B[32m\u279C\u001B[39m  \u001B[1mLocal\u001B[22m:   \u001B[36mhttp://localhost:\u001B[1m19316\u001B[22m/\u001B[39m\r\n  \u001B[32m\u279C\u001B[39m  \u001B[1mNetwork\u001B[22m: \u001B[36mhttp://100.101.13.17:\u001B[1m19316\u001B[22m/\u001B[39m\r\n  \u001B[32m\u279C\u001B[39m  \u001B[1mNetwork\u001B[22m: \u001B[36mhttp://192.168.29.84:\u001B[1m19316\u001B[22m/\u001B[39m\r\n",
+        "durationMs": 5799
+      }
+    ],
+    "executions": [
+      {
+        "source": "workspace-typecheck",
+        "resolvedExecutable": "C:\\Program Files\\nodejs\\corepack.CMD",
+        "args": [
+          "pnpm",
+          "run",
+          "typecheck"
+        ],
+        "cwd": "D:\\corecodeGHS (1)\\corecodeGHS\\cc1",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32"
+      },
+      {
+        "source": "smart-cp-production-build",
+        "resolvedExecutable": "C:\\Program Files\\nodejs\\corepack.CMD",
+        "args": [
+          "pnpm",
+          "--filter",
+          "@workspace/smart-cp",
+          "build"
+        ],
+        "cwd": "D:\\corecodeGHS (1)\\corecodeGHS\\cc1",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32"
+      },
+      {
+        "source": "api-server-typecheck",
+        "resolvedExecutable": "C:\\Program Files\\nodejs\\corepack.CMD",
+        "args": [
+          "pnpm",
+          "--filter",
+          "@workspace/api-server",
+          "typecheck"
+        ],
+        "cwd": "D:\\corecodeGHS (1)\\corecodeGHS\\cc1",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32"
+      },
+      {
+        "source": "tests-pass",
+        "resolvedExecutable": "C:\\Program Files\\nodejs\\corepack.CMD",
+        "args": [
+          "pnpm",
+          "--filter",
+          "@workspace/api-server",
+          "test"
+        ],
+        "cwd": "D:\\corecodeGHS (1)\\corecodeGHS\\cc1",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32"
+      },
+      {
+        "source": "smart-cp-home-serves",
+        "resolvedExecutable": "C:\\Program Files\\nodejs\\corepack.CMD",
+        "args": [
+          "pnpm",
+          "run",
+          "dev"
+        ],
+        "cwd": "D:\\corecodeGHS (1)\\corecodeGHS\\cc1\\artifacts\\smart-cp",
+        "env": {
+          "PORT": "19316"
+        },
+        "prependPath": [],
+        "platform": "win32"
+      }
+    ]
+  }
+}

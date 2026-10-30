@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useLocation } from "wouter";
 import {
-  Plus, Search, Filter, Eye, Edit, Download,
+  Plus, Search, Filter, Eye, Edit, Download, Check, ChevronsUpDown,
   FileText, FileSpreadsheet, Loader2, X, MoreVertical,
   UserCheck, UserX, Trash2, UserPlus
 } from "lucide-react";
@@ -11,6 +11,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -21,23 +23,21 @@ import { useToast } from "@/hooks/use-toast";
 import { replaceAppData, staff as initialStaff, students as initialStudents, projects as initialProjects, type Project } from "@/data/mockData";
 import { getAuthSession } from "@/lib/auth";
 import { apiJson } from "@/lib/api";
+import { toResourceTerminology } from "@/lib/terminology";
 import { motion } from "framer-motion";
+import { STAFF_DESIGNATION_GROUPS, STAFF_DESIGNATIONS } from "@/lib/staff-designations";
 
 type Staff = typeof initialStaff[0];
 type Student = typeof initialStudents[0];
 type CreatedCredential = { userId: string; temporaryPassword: string; name: string };
 
 const ROLES_LIST = ["ADMIN", "EMPLOYEE", "INTERN", "HR", "MANAGER"];
-const STAFF_DESIGNATIONS = [
-  "Senior Engineer", "Lead Data Scientist", "Product Manager", "DevOps Lead",
-  "ML Research Engineer", "Full Stack Engineer", "HR Specialist", "Hardware Engineer",
-  "Power Systems Expert", "Security Engineer", "Junior Engineer",
-];
-const STATUSES = ["Active", "On Leave"] as const;
+const STATUSES = ["Active", "Inactive", "Resigned", "On Leave"] as const;
+type EmployeeStatus = typeof STATUSES[number];
 
 const EMPTY_FORM = {
   name: "", email: "", phone: "", designation: "",
-  role: "", bio: "", salary: "", temporaryPassword: "", status: "Active" as "Active" | "On Leave",
+  role: "", bio: "", salary: "", temporaryPassword: "", status: "Active" as EmployeeStatus,
 };
 
 function getEmpUserId(name: string, id: string): string {
@@ -80,6 +80,60 @@ function openPrintWindow(title: string, html: string) {
   </div></div></body></html>`);
   win.document.close();
   setTimeout(() => { win.focus(); win.print(); }, 400);
+}
+
+function DesignationCombobox({
+  value,
+  onChange,
+  placeholder = "Select designation",
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+}) {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          role="combobox"
+          aria-expanded={open}
+          className="w-full justify-between font-normal"
+        >
+          <span className={value ? "" : "text-muted-foreground"}>{value || placeholder}</span>
+          <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent className="w-[--radix-popover-trigger-width] p-0" align="start">
+        <Command>
+          <CommandInput placeholder="Search designations..." />
+          <CommandList>
+            <CommandEmpty>No designation found.</CommandEmpty>
+            {STAFF_DESIGNATION_GROUPS.map(group => (
+              <CommandGroup key={group.label} heading={group.label}>
+                {group.designations.map(designation => (
+                  <CommandItem
+                    key={designation}
+                    value={designation}
+                    onSelect={() => {
+                      onChange(designation);
+                      setOpen(false);
+                    }}
+                  >
+                    <Check className={`mr-2 h-4 w-4 ${value === designation ? "opacity-100" : "opacity-0"}`} />
+                    {designation}
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            ))}
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
+  );
 }
 
 function AssignedInternsDialog({ employee, interns, open, onClose }: { employee: Staff | null; interns: Student[]; open: boolean; onClose: () => void }) {
@@ -200,9 +254,9 @@ function AssignInternDialog({
         </DialogHeader>
         <div className="space-y-5 py-2">
           <div className="rounded-xl border bg-muted/20 p-4 text-sm">
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Employee</p>
+            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Resource</p>
             <p className="mt-1 font-semibold">{employee.name}</p>
-            <p className="text-xs text-muted-foreground">{employee.id}</p>
+            <p className="text-xs text-muted-foreground">{employee.resourceCode ?? "—"}</p>
           </div>
 
           <div className="space-y-2">
@@ -262,6 +316,7 @@ function AssignInternDialog({
 export default function StaffManagement() {
   const { toast } = useToast();
   const [, navigate] = useLocation();
+  const canManageStaff = getAuthSession()?.user.role === "ADMIN";
   const [staffList, setStaffList] = useState<Staff[]>(initialStaff);
   const [studentList, setStudentList] = useState<Student[]>(initialStudents);
   const [projectCatalog, setProjectCatalog] = useState<Project[]>(initialProjects);
@@ -271,6 +326,9 @@ export default function StaffManagement() {
   const [form, setForm] = useState(EMPTY_FORM);
   const [errors, setErrors] = useState<Partial<typeof EMPTY_FORM>>({});
   const [submitting, setSubmitting] = useState(false);
+  const [designationEditEmployee, setDesignationEditEmployee] = useState<Staff | null>(null);
+  const [designationEditValue, setDesignationEditValue] = useState("");
+  const [savingDesignation, setSavingDesignation] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [assignedDialogEmployee, setAssignedDialogEmployee] = useState<Staff | null>(null);
   const [assignDialogEmployee, setAssignDialogEmployee] = useState<Staff | null>(null);
@@ -287,10 +345,17 @@ export default function StaffManagement() {
 
   const filteredStaff = staffList.filter(s => {
     const matchesSearch = s.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                          s.id.toLowerCase().includes(searchTerm.toLowerCase());
-    const matchesDept = designationFilter === "all" || s.role === designationFilter;
+                          (s.resourceCode ?? "").toLowerCase().includes(searchTerm.toLowerCase()) ||
+                          (s.resourceId ?? "").toLowerCase().includes(searchTerm.toLowerCase()) ||
+                          s.id.toLowerCase().includes(searchTerm.toLowerCase()) ||
+                          s.designation.toLowerCase().includes(searchTerm.toLowerCase());
+    const matchesDept = designationFilter === "all" || s.designation === designationFilter;
     return matchesSearch && matchesDept;
   });
+  const filterDesignations = [...new Set([
+    ...STAFF_DESIGNATIONS,
+    ...staffList.map(employee => employee.designation).filter(Boolean),
+  ])].sort((a, b) => a.localeCompare(b));
 
   const loadEmployees = async () => {
     const session = getAuthSession();
@@ -307,7 +372,7 @@ export default function StaffManagement() {
     } | null;
 
     if (!response.ok || !Array.isArray(payload?.employees)) {
-      throw new Error(payload?.error ?? "Unable to load employees.");
+      throw new Error(toResourceTerminology(payload?.error ?? "Unable to load resources."));
     }
 
     setStaffList(payload.employees);
@@ -342,7 +407,7 @@ export default function StaffManagement() {
   useEffect(() => {
     Promise.all([loadEmployees(), loadInterns()]).catch((error) => {
       toast({
-        title: "Unable to load employee data",
+        title: "Unable to load resource data",
         description: error instanceof Error ? error.message : "Please try again.",
         variant: "destructive",
       });
@@ -369,7 +434,7 @@ export default function StaffManagement() {
 
     if (!session) {
       setSubmitting(false);
-      toast({ title: "Session expired", description: "Please log in again before adding an employee.", variant: "destructive" });
+      toast({ title: "Session expired", description: "Please log in again before adding a resource.", variant: "destructive" });
       return;
     }
 
@@ -383,28 +448,28 @@ export default function StaffManagement() {
         body: JSON.stringify({ ...form, salary: Number(form.salary) }),
       });
       const payload = await response.json().catch(() => null) as {
-        employee?: Staff & { userId?: string };
+        employee?: Staff & { userId: string };
         temporaryPassword?: string;
         error?: string;
       } | null;
 
-      if (!response.ok || !payload?.employee || !payload.temporaryPassword) {
-        throw new Error(payload?.error ?? "Unable to create employee.");
+      if (!response.ok || !payload?.employee?.userId || !payload.temporaryPassword) {
+        throw new Error(toResourceTerminology(payload?.error ?? "Unable to create resource."));
       }
 
       await loadEmployees();
       setCreatedCredential({
-        userId: payload.employee.userId ?? getEmpUserId(payload.employee.name, payload.employee.id),
+        userId: payload.employee.userId,
         temporaryPassword: payload.temporaryPassword,
         name: payload.employee.name,
       });
       setShowAdd(false);
       setForm(EMPTY_FORM);
       setErrors({});
-      toast({ title: "Employee Added", description: `${payload.employee.name} has been stored in smart_cp.` });
+      toast({ title: "Resource Added", description: `${payload.employee.name} was created with User ID ${payload.employee.userId}.` });
     } catch (error) {
       toast({
-        title: "Unable to add employee",
+        title: "Unable to add resource",
         description: error instanceof Error ? error.message : "Please try again.",
         variant: "destructive",
       });
@@ -417,7 +482,7 @@ export default function StaffManagement() {
     const s = staffList.find(s => s.id === id);
     const session = getAuthSession();
     if (!session) {
-      toast({ title: "Session expired", description: "Please log in again before deleting an employee.", variant: "destructive" });
+      toast({ title: "Session expired", description: "Please log in again before deleting a resource.", variant: "destructive" });
       return;
     }
 
@@ -431,18 +496,55 @@ export default function StaffManagement() {
       const payload = await response.json().catch(() => null) as { error?: string } | null;
 
       if (!response.ok) {
-        throw new Error(payload?.error ?? "Unable to delete employee.");
+        throw new Error(toResourceTerminology(payload?.error ?? "Unable to delete resource."));
       }
 
       await loadEmployees();
       setDeleteId(null);
-      toast({ title: "Employee Removed", description: `${s?.name ?? "Employee"} has been deleted from smart_cp.`, variant: "destructive" });
+      toast({ title: "Resource Removed", description: `${s?.name ?? "Resource"} has been deleted from smart_cp.`, variant: "destructive" });
     } catch (error) {
       toast({
-        title: "Unable to delete employee",
+        title: "Unable to delete resource",
         description: error instanceof Error ? error.message : "Please try again.",
         variant: "destructive",
       });
+    }
+  };
+
+  const handleSaveDesignation = async () => {
+    if (!designationEditEmployee || !designationEditValue) {
+      toast({ title: "Designation required", description: "Select a designation before saving.", variant: "destructive" });
+      return;
+    }
+
+    setSavingDesignation(true);
+    try {
+      await apiJson<{ employee?: Staff }>(`/employees/${encodeURIComponent(designationEditEmployee.id)}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          name: designationEditEmployee.name,
+          email: designationEditEmployee.email,
+          designation: designationEditValue,
+          role: designationEditEmployee.role,
+          salary: Number(designationEditEmployee.salary ?? 0),
+          phone: designationEditEmployee.phone,
+          bio: designationEditEmployee.bio,
+          status: designationEditEmployee.status,
+        }),
+      });
+
+      await loadEmployees();
+      toast({ title: "Designation updated", description: `${designationEditEmployee.name}'s designation has been saved.` });
+      setDesignationEditEmployee(null);
+      setDesignationEditValue("");
+    } catch (error) {
+      toast({
+        title: "Unable to update designation",
+        description: error instanceof Error ? error.message : "Please try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setSavingDesignation(false);
     }
   };
 
@@ -554,14 +656,14 @@ export default function StaffManagement() {
   const handleExportCSV = async () => {
     setExporting(true);
     await new Promise(r => setTimeout(r, 500));
-    const headers = ["ID", "Name", "Designation", "Interns Assigned", "Status"];
+    const headers = ["ID", "Organization Resource ID", "Name", "Designation", "Interns Assigned", "Status"];
     const rows = filteredStaff.map(s => [
-      s.id, s.name, s.designation,
+      s.resourceCode ?? "", s.resourceId ?? "", s.name, s.designation,
       s.assignedInterns.length.toString(), s.status
     ]);
-    downloadCSV(`employees_${new Date().toISOString().slice(0,10)}.csv`, headers, rows);
+    downloadCSV(`resources_${new Date().toISOString().slice(0,10)}.csv`, headers, rows);
     setExporting(false);
-    toast({ title: "Export Complete", description: "Employee list exported as CSV." });
+    toast({ title: "Export Complete", description: "Resource list exported as CSV." });
   };
 
   const handleExportPDF = async () => {
@@ -569,14 +671,14 @@ export default function StaffManagement() {
     await new Promise(r => setTimeout(r, 400));
     const rows = filteredStaff.map(s => `
       <tr>
-        <td>${s.id}</td><td>${s.name}</td>
+        <td>${s.resourceCode ?? ""}</td><td>${s.resourceId ?? ""}</td><td>${s.name}</td>
         <td>${s.designation}</td>
         <td>${s.assignedInterns.length}</td><td>${s.status}</td>
       </tr>`).join("");
-    openPrintWindow("Employee Management Report", `
+    openPrintWindow("Resource Management Report", `
       <table>
         <thead><tr>
-          <th>ID</th><th>Name</th><th>Designation</th>
+          <th>ID</th><th>Organization Resource ID</th><th>Name</th><th>Designation</th>
           <th>Interns</th><th>Status</th>
         </tr></thead>
         <tbody>${rows}</tbody>
@@ -591,7 +693,7 @@ export default function StaffManagement() {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
-          <h1 className="text-3xl font-bold tracking-tight">Employee Management</h1>
+          <h1 className="text-3xl font-bold tracking-tight">Resource Management</h1>
         </div>
         <div className="flex gap-2 w-full sm:w-auto">
           <DropdownMenu>
@@ -611,7 +713,7 @@ export default function StaffManagement() {
             </DropdownMenuContent>
           </DropdownMenu>
           <Button className="gap-2" onClick={() => setShowAdd(true)}>
-            <Plus size={16} /> Add Employee
+            <Plus size={16} /> Add Resource
           </Button>
         </div>
       </div>
@@ -635,8 +737,8 @@ export default function StaffManagement() {
               </div>
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="all">All Roles</SelectItem>
-              {ROLES_LIST.map(d => <SelectItem key={d} value={d}>{d}</SelectItem>)}
+              <SelectItem value="all">All Designations</SelectItem>
+              {filterDesignations.map(d => <SelectItem key={d} value={d}>{d}</SelectItem>)}
             </SelectContent>
           </Select>
         </div>
@@ -647,8 +749,8 @@ export default function StaffManagement() {
           <Table>
             <TableHeader className="bg-muted/50 sticky top-0 z-10">
               <TableRow>
-                <TableHead className="w-[100px]">ID</TableHead>
-                <TableHead>Employee</TableHead>
+                <TableHead className="w-[120px]">ID</TableHead>
+                <TableHead>Resource</TableHead>
                 <TableHead>Designation</TableHead>
                 <TableHead>Project</TableHead>
                 <TableHead>Interns Assigned</TableHead>
@@ -664,7 +766,7 @@ export default function StaffManagement() {
                   animate={{ opacity: 1 }}
                   className="border-b hover:bg-muted/30 transition-colors"
                 >
-                  <TableCell className="font-medium text-muted-foreground">{s.id}</TableCell>
+                  <TableCell className="font-medium text-muted-foreground">{s.resourceCode ?? "—"}</TableCell>
                   <TableCell>
                     <div className="flex items-center gap-3">
                       <Avatar className="h-8 w-8">
@@ -675,7 +777,7 @@ export default function StaffManagement() {
                       </Avatar>
                       <div>
                         <p className="font-medium text-sm">{s.name}</p>
-                        <p className="text-xs text-muted-foreground font-mono">{getEmpUserId(s.name, s.id)}</p>
+                        <p className="text-xs text-muted-foreground font-mono">{s.resourceId ?? "—"}</p>
                       </div>
                     </div>
                   </TableCell>
@@ -724,6 +826,17 @@ export default function StaffManagement() {
                           <DropdownMenuItem className="gap-2 cursor-pointer" onClick={() => openProjectDialog(s)}>
                             <Edit size={14} /> Manage Project
                           </DropdownMenuItem>
+                          {canManageStaff && (
+                            <DropdownMenuItem
+                              className="gap-2 cursor-pointer"
+                              onClick={() => {
+                                setDesignationEditEmployee(s);
+                                setDesignationEditValue(s.designation);
+                              }}
+                            >
+                              <Edit size={14} /> Edit Designation
+                            </DropdownMenuItem>
+                          )}
                           <DropdownMenuItem className="gap-2 cursor-pointer" onClick={() => openAssignDialog(s)}>
                             <UserPlus size={14} /> Assign
                           </DropdownMenuItem>
@@ -742,7 +855,7 @@ export default function StaffManagement() {
               )) : (
                 <TableRow>
                   <TableCell colSpan={7} className="h-32 text-center text-muted-foreground">
-                    No employees found matching your criteria.
+                    No resources found matching your criteria.
                   </TableCell>
                 </TableRow>
               )}
@@ -777,12 +890,12 @@ export default function StaffManagement() {
       <Dialog open={!!projectDialogEmployee} onOpenChange={open => !open && setProjectDialogEmployee(null)}>
         <DialogContent className="max-w-2xl">
           <DialogHeader>
-            <DialogTitle>Employee Project Management</DialogTitle>
+            <DialogTitle>Resource Project Management</DialogTitle>
           </DialogHeader>
           {projectDialogEmployee && (
             <div className="space-y-5 py-2">
               <div className="grid gap-2 rounded-xl border bg-muted/20 p-4 text-sm">
-                <div><span className="text-muted-foreground">Employee:</span> <span className="font-semibold ml-2">{projectDialogEmployee.name}</span></div>
+                <div><span className="text-muted-foreground">Resource:</span> <span className="font-semibold ml-2">{projectDialogEmployee.name}</span></div>
                 <div><span className="text-muted-foreground">Designation:</span> <span className="font-semibold ml-2">{projectDialogEmployee.designation}</span></div>
                 <div><span className="text-muted-foreground">Current Project:</span> <span className="font-semibold ml-2">{getEmployeeProjects(projectDialogEmployee.id)[0]?.name ?? "Not assigned"}</span></div>
               </div>
@@ -844,7 +957,7 @@ export default function StaffManagement() {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-destructive"><X size={18} /> Confirm Deletion</DialogTitle>
           </DialogHeader>
-          <p className="text-sm text-muted-foreground">This will permanently remove the employee record. This action cannot be undone.</p>
+          <p className="text-sm text-muted-foreground">This will permanently remove the resource record. This action cannot be undone.</p>
           <DialogFooter className="pt-2">
             <Button variant="outline" onClick={() => setDeleteId(null)}>Cancel</Button>
             <Button variant="destructive" onClick={() => deleteId && handleDelete(deleteId)}>Delete</Button>
@@ -855,12 +968,12 @@ export default function StaffManagement() {
       <Dialog open={!!createdCredential} onOpenChange={open => !open && setCreatedCredential(null)}>
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>Temporary Employee Password</DialogTitle>
+            <DialogTitle>Temporary Resource Password</DialogTitle>
           </DialogHeader>
           {createdCredential && (
             <div className="space-y-3 text-sm">
               <p>
-                {createdCredential.name} was created successfully. Share this temporary password once and ask the employee to change it after login.
+                {createdCredential.name} was created successfully. Share this temporary password once and ask the resource to change it after login.
               </p>
               <div className="rounded-lg border bg-muted/30 p-3 space-y-2">
                 <div><span className="text-muted-foreground">User ID:</span> <span className="font-mono font-semibold">{createdCredential.userId}</span></div>
@@ -878,7 +991,7 @@ export default function StaffManagement() {
       <Dialog open={showAdd} onOpenChange={open => { setShowAdd(open); if (!open) { setForm(EMPTY_FORM); setErrors({}); } }}>
         <DialogContent className="max-w-xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2"><Plus size={18} /> Add New Employee</DialogTitle>
+            <DialogTitle className="flex items-center gap-2"><Plus size={18} /> Add New Resource</DialogTitle>
           </DialogHeader>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 py-2">
             <div className="space-y-1.5">
@@ -888,17 +1001,17 @@ export default function StaffManagement() {
             </div>
             <div className="space-y-1.5">
               <Label>Designation <span className="text-destructive">*</span></Label>
-              <Select value={form.designation} onValueChange={v => setForm(p => ({ ...p, designation: v }))}>
-                <SelectTrigger><SelectValue placeholder="Select designation" /></SelectTrigger>
-                <SelectContent>{STAFF_DESIGNATIONS.map(d => <SelectItem key={d} value={d}>{d}</SelectItem>)}</SelectContent>
-              </Select>
+              <DesignationCombobox
+                value={form.designation}
+                onChange={value => setForm(current => ({ ...current, designation: value }))}
+              />
               {errors.designation && <p className="text-xs text-destructive">{errors.designation}</p>}
             </div>
             <div className="space-y-1.5">
               <Label>Role <span className="text-destructive">*</span></Label>
               <Select value={form.role} onValueChange={v => setForm(p => ({ ...p, role: v }))}>
                 <SelectTrigger><SelectValue placeholder="Select role" /></SelectTrigger>
-                <SelectContent>{ROLES_LIST.map(d => <SelectItem key={d} value={d}>{d}</SelectItem>)}</SelectContent>
+                <SelectContent>{ROLES_LIST.map(d => <SelectItem key={d} value={d}>{d === "EMPLOYEE" ? "Resource" : d}</SelectItem>)}</SelectContent>
               </Select>
               {errors.role && <p className="text-xs text-destructive">{errors.role}</p>}
             </div>
@@ -919,7 +1032,7 @@ export default function StaffManagement() {
             </div>
             <div className="space-y-1.5">
               <Label>Status</Label>
-              <Select value={form.status} onValueChange={v => setForm(p => ({ ...p, status: v as "Active" | "On Leave" }))}>
+              <Select value={form.status} onValueChange={v => setForm(p => ({ ...p, status: v as EmployeeStatus }))}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>{STATUSES.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}</SelectContent>
               </Select>
@@ -934,7 +1047,43 @@ export default function StaffManagement() {
               Cancel
             </Button>
             <Button onClick={handleAdd} disabled={submitting}>
-              {submitting ? <><Loader2 size={15} className="animate-spin mr-2" /> Saving…</> : "Add Employee"}
+              {submitting ? <><Loader2 size={15} className="animate-spin mr-2" /> Saving…</> : "Add Resource"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={!!designationEditEmployee}
+        onOpenChange={open => {
+          if (!open && !savingDesignation) {
+            setDesignationEditEmployee(null);
+            setDesignationEditValue("");
+          }
+        }}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Edit Designation</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-2 py-2">
+            <p className="text-sm text-muted-foreground">{designationEditEmployee?.name}</p>
+            <Label>Designation <span className="text-destructive">*</span></Label>
+            <DesignationCombobox value={designationEditValue} onChange={setDesignationEditValue} />
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => {
+                setDesignationEditEmployee(null);
+                setDesignationEditValue("");
+              }}
+              disabled={savingDesignation}
+            >
+              Cancel
+            </Button>
+            <Button onClick={handleSaveDesignation} disabled={savingDesignation || !designationEditValue}>
+              {savingDesignation ? <><Loader2 size={15} className="animate-spin mr-2" /> Saving…</> : "Save Designation"}
             </Button>
           </DialogFooter>
         </DialogContent>
