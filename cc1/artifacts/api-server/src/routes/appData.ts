@@ -2,6 +2,7 @@ import { Router, type IRouter } from "express";
 import { pool } from "@workspace/db";
 import { requireAuth } from "../middlewares/auth";
 import { resourceCodeFromId } from "../lib/resource-id";
+import { formatWorkItemId, normalizeWorkItemType } from "../lib/work-items";
 
 const router: IRouter = Router();
 
@@ -25,7 +26,7 @@ function asDateString(value: unknown) {
 
 function notificationTaskId(notification: DbRow) {
   if (asString(notification.category).toLowerCase() !== "task") return undefined;
-  const match = asString(notification.message).match(/\bTask ID\s+(\d+)\b/i);
+  const match = asString(notification.message).match(/\bTask ID\s+([A-Z0-9-]+)\b/i);
   return match?.[1];
 }
 
@@ -36,7 +37,7 @@ function percent(completed: number, total: number) {
 function displayRole(role: unknown) {
   const normalized = asString(role).toUpperCase();
   if (normalized === "TRAINEE") return "INTERN";
-  return ["ADMIN", "EMPLOYEE", "INTERN", "HR", "MANAGER"].includes(normalized) ? normalized : "EMPLOYEE";
+  return ["SUPER_ADMIN", "ADMIN", "EMPLOYEE", "INTERN", "HR", "MANAGER"].includes(normalized) ? normalized : "EMPLOYEE";
 }
 
 function managerMatchesEmployee(manager: unknown, employee: DbRow) {
@@ -57,7 +58,7 @@ async function rows(query: string, params: unknown[] = []) {
 
 router.get("/app-data", requireAuth, async (req, res): Promise<void> => {
   try {
-    const canSeeAllProjects = ["ADMIN", "HR", "MANAGER"].includes(req.authUser!.role);
+    const canSeeAllProjects = ["SUPER_ADMIN", "ADMIN", "HR", "MANAGER"].includes(req.authUser!.role);
     const projectVisibilityJoin = canSeeAllProjects ? "" : "JOIN project_members assigned_project ON assigned_project.project_id = p.id AND assigned_project.user_id = $1";
     const projectVisibilityParams = canSeeAllProjects ? [] : [req.authUser!.userId];
     const [
@@ -101,7 +102,7 @@ router.get("/app-data", requireAuth, async (req, res): Promise<void> => {
         JOIN users u ON u.user_id = pm.user_id
       `),
       rows(`
-        SELECT t.id, t.project_id, t.sprint_id, t.title, t.description, t.status, t.priority,
+        SELECT t.id, t.work_item_id, t.work_item_type, t.created_at, t.project_id, t.sprint_id, t.title, t.description, t.status, t.priority,
                t.due_at, t.assigned_to, t.created_by,
                u.full_name AS assigned_name, p.name AS project_name
         FROM tasks t
@@ -253,6 +254,13 @@ router.get("/app-data", requireAuth, async (req, res): Promise<void> => {
 
     const frontendTasks = tasks.map((task) => ({
       id: String(task.id),
+      itemId: formatWorkItemId(
+        task.id,
+        normalizeWorkItemType(task.work_item_type) ?? "TASK",
+        task.created_at,
+        task.work_item_id,
+      ),
+      workItemType: normalizeWorkItemType(task.work_item_type) ?? "TASK",
       title: asString(task.title),
       description: asString(task.description),
       assignedTo: asString(task.assigned_name),

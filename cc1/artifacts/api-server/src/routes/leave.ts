@@ -17,7 +17,7 @@ type Queryable = {
   query: typeof pool.query;
 };
 
-const REVIEWER_ROLES = ["ADMIN"];
+const REVIEWER_ROLES = ["SUPER_ADMIN", "ADMIN"];
 const FINAL_STATUSES = new Set(["Approved", "Rejected"]);
 
 function asString(value: unknown, fallback = "") {
@@ -292,7 +292,7 @@ router.post("/leave-requests", requireAuth, async (req, res): Promise<void> => {
   const requestedHalfDayPeriod = req.body?.halfDayPeriod ?? req.body?.half_day_period;
 
   // Support Admin / HR applying on behalf of an employee
-  const isPrivileged = req.authUser!.role === "ADMIN" || req.authUser!.role === "HR" || req.authUser!.role === "MANAGER";
+  const isPrivileged = req.authUser!.role === "SUPER_ADMIN" || req.authUser!.role === "ADMIN" || req.authUser!.role === "HR" || req.authUser!.role === "MANAGER";
   const requestedTargetUserId = asString(req.body?.userId ?? req.body?.employeeUserId ?? req.body?.employeeId).trim();
   let targetUserId = req.authUser!.userId;
 
@@ -423,7 +423,7 @@ router.patch("/leave-requests/:id", requireAuth, async (req, res): Promise<void>
   const viewerUserId = req.authUser!.userId;
   const viewerRole = req.authUser!.role;
   const isOwner = current.userId === viewerUserId;
-  const isAdminUser = viewerRole === "ADMIN" || viewerRole === "HR";
+  const isAdminUser = viewerRole === "SUPER_ADMIN" || viewerRole === "ADMIN" || viewerRole === "HR";
 
   if (!isOwner && !isAdminUser) {
     res.status(403).json({ error: "You are not authorized to edit this leave request." });
@@ -498,7 +498,7 @@ router.post("/leave-requests/:id/cancel", requireAuth, async (req, res): Promise
 
   const viewerUserId = req.authUser!.userId;
   const isOwner = current.userId === viewerUserId;
-  const isAdminUser = req.authUser!.role === "ADMIN" || req.authUser!.role === "HR";
+  const isAdminUser = req.authUser!.role === "SUPER_ADMIN" || req.authUser!.role === "ADMIN" || req.authUser!.role === "HR";
 
   if (!isOwner && !isAdminUser) {
     res.status(403).json({ error: "You are not authorized to cancel this leave request." });

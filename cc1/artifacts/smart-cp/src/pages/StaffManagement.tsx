@@ -21,7 +21,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useToast } from "@/hooks/use-toast";
 import { replaceAppData, staff as initialStaff, students as initialStudents, projects as initialProjects, type Project } from "@/data/mockData";
-import { getAuthSession } from "@/lib/auth";
+import { getAuthSession, hasAdminAccess } from "@/lib/auth";
 import { apiJson } from "@/lib/api";
 import { toResourceTerminology } from "@/lib/terminology";
 import { motion } from "framer-motion";
@@ -29,9 +29,9 @@ import { STAFF_DESIGNATION_GROUPS, STAFF_DESIGNATIONS } from "@/lib/staff-design
 
 type Staff = typeof initialStaff[0];
 type Student = typeof initialStudents[0];
-type CreatedCredential = { userId: string; temporaryPassword: string; name: string };
+type CreatedCredential = { userId: string; name: string };
 
-const ROLES_LIST = ["ADMIN", "EMPLOYEE", "INTERN", "HR", "MANAGER"];
+const ROLES_LIST = ["EMPLOYEE", "INTERN", "HR", "MANAGER"];
 const STATUSES = ["Active", "Inactive", "Resigned", "On Leave"] as const;
 type EmployeeStatus = typeof STATUSES[number];
 
@@ -316,7 +316,7 @@ function AssignInternDialog({
 export default function StaffManagement() {
   const { toast } = useToast();
   const [, navigate] = useLocation();
-  const canManageStaff = getAuthSession()?.user.role === "ADMIN";
+  const canManageStaff = hasAdminAccess(getAuthSession()?.user.role);
   const [staffList, setStaffList] = useState<Staff[]>(initialStaff);
   const [studentList, setStudentList] = useState<Student[]>(initialStudents);
   const [projectCatalog, setProjectCatalog] = useState<Project[]>(initialProjects);
@@ -449,18 +449,17 @@ export default function StaffManagement() {
       });
       const payload = await response.json().catch(() => null) as {
         employee?: Staff & { userId: string };
-        temporaryPassword?: string;
         error?: string;
       } | null;
 
-      if (!response.ok || !payload?.employee?.userId || !payload.temporaryPassword) {
+      if (!response.ok || !payload?.employee?.userId) {
         throw new Error(toResourceTerminology(payload?.error ?? "Unable to create resource."));
       }
 
       await loadEmployees();
       setCreatedCredential({
         userId: payload.employee.userId,
-        temporaryPassword: payload.temporaryPassword,
+
         name: payload.employee.name,
       });
       setShowAdd(false);
@@ -973,11 +972,11 @@ export default function StaffManagement() {
           {createdCredential && (
             <div className="space-y-3 text-sm">
               <p>
-                {createdCredential.name} was created successfully. Share this temporary password once and ask the resource to change it after login.
+                {createdCredential.name} was created successfully. The password is not displayed again; communicate the password you entered through a secure channel and ask the resource to change it after login.
               </p>
               <div className="rounded-lg border bg-muted/30 p-3 space-y-2">
                 <div><span className="text-muted-foreground">User ID:</span> <span className="font-mono font-semibold">{createdCredential.userId}</span></div>
-                <div><span className="text-muted-foreground">Temporary Password:</span> <span className="font-mono font-semibold">{createdCredential.temporaryPassword}</span></div>
+                <p className="text-sm text-muted-foreground">The temporary password is not returned or stored in this session. Share the password you entered through a secure channel.</p>
               </div>
             </div>
           )}

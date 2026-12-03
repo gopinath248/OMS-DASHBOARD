@@ -15,7 +15,11 @@ async function buildAll() {
   await rm(distDir, { recursive: true, force: true });
 
   await esbuild({
-    entryPoints: [path.resolve(artifactDir, "src/index.ts")],
+    entryPoints: [
+      path.resolve(artifactDir, "src/index.ts"),
+      path.resolve(artifactDir, "src/initialize-database.ts"),
+      path.resolve(artifactDir, "src/bootstrap-superadmin.ts"),
+    ],
     platform: "node",
     bundle: true,
     format: "esm",

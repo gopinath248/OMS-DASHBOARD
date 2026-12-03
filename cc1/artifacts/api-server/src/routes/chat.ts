@@ -32,7 +32,8 @@ function initials(name: string) {
     .toUpperCase() || "U";
 }
 
-function roleLabel(role: string): "Admin" | "Employee" | "Intern" {
+function roleLabel(role: string): "Super Admin" | "Admin" | "Employee" | "Intern" {
+  if (role === "SUPER_ADMIN") return "Super Admin";
   if (role === "ADMIN") return "Admin";
   if (role === "INTERN") return "Intern";
   return "Employee";
@@ -560,7 +561,7 @@ router.get("/chat/events", async (req, res): Promise<void> => {
     return;
   }
 
-  addSseClient(authUser.userId, res, (handler) => req.on("close", handler));
+  addSseClient(authUser.userId, res, (handler) => res.on("close", handler));
 });
 
 export default router;

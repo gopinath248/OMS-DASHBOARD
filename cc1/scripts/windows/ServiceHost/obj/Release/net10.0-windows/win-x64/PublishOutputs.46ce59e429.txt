@@ -1,0 +1,2 @@
+D:\corecodeGHS (1)\corecodeGHS\cc1\scripts\windows\ServiceHost\publish\ServiceHost.pdb
+D:\corecodeGHS (1)\corecodeGHS\cc1\scripts\windows\ServiceHost\publish\ServiceHost.exe

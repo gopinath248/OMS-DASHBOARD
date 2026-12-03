@@ -18,13 +18,31 @@ if (Number.isNaN(port) || port <= 0) {
   throw new Error(`Invalid PORT value: "${rawPort}"`);
 }
 
-await initializeDatabase();
+if (process.env.RUN_DATABASE_INIT !== "false") {
+  await initializeDatabase();
+}
 
-app.listen(port, (err) => {
+if (process.env.SUPER_ADMIN_USERNAME || process.env.SUPER_ADMIN_PASSWORD) {
+  try {
+    const { bootstrapSuperAdmin } = await import("./bootstrap-superadmin");
+    await bootstrapSuperAdmin();
+  } catch (err) {
+    logger.error({ err }, "Super Admin auto-bootstrap failed");
+    throw err;
+  } finally {
+    delete process.env.SUPER_ADMIN_USERNAME;
+    delete process.env.SUPER_ADMIN_PASSWORD;
+    delete process.env.SUPER_ADMIN_FULL_NAME;
+    delete process.env.SUPER_ADMIN_EMAIL;
+  }
+}
+
+const host = process.env.HOST ?? "0.0.0.0";
+app.listen(port, host, (err) => {
   if (err) {
     logger.error({ err }, "Error listening on port");
     process.exit(1);
   }
 
-  logger.info({ port }, "Server listening");
+  logger.info({ host, port }, "Server listening");
 });

@@ -1,0 +1,2 @@
+D:\corecodeGHS (1)\corecodeGHS\cc1\dist\installer-payload\ServiceHost\ServiceHost.pdb
+D:\corecodeGHS (1)\corecodeGHS\cc1\dist\installer-payload\ServiceHost\ServiceHost.exe

@@ -13,9 +13,9 @@ import { formatResourceId, resourceCodeFromId } from "../lib/resource-id";
 
 const router: IRouter = Router();
 
-const ADMIN_ONLY: UserRole[] = ["ADMIN"];
-const INTERN_CREATORS: UserRole[] = ["ADMIN", "EMPLOYEE", "HR", "MANAGER"];
-const PROJECT_MANAGERS: UserRole[] = ["ADMIN", "HR", "MANAGER"];
+const ADMIN_ONLY: UserRole[] = ["ADMIN", "SUPER_ADMIN"];
+const INTERN_CREATORS: UserRole[] = ["ADMIN", "SUPER_ADMIN", "EMPLOYEE", "HR", "MANAGER"];
+const PROJECT_MANAGERS: UserRole[] = ["ADMIN", "SUPER_ADMIN", "HR", "MANAGER"];
 
 type DbRow = Record<string, unknown>;
 
@@ -281,7 +281,9 @@ async function readEmployees() {
       name: asString(employee.full_name),
       designation: asString(employee.designation),
       department: asString(employee.department_name) || "Engineering",
-      role: displayRole(normalizeRole(employee.role) ?? "EMPLOYEE"),
+      role: asString(employee.role).toUpperCase() === "SUPER_ADMIN"
+        ? "SUPER_ADMIN"
+        : displayRole(normalizeRole(employee.role) ?? "EMPLOYEE"),
       assignedInterns: [...new Set([...managerAssignedInterns, ...projectAssignedInterns])],
       email: asString(employee.email),
       avatarUrl: asString(employee.avatar_url),
@@ -389,6 +391,11 @@ router.post("/employees", requireAuth, requireRole(ADMIN_ONLY), async (req, res)
     return;
   }
 
+  if (employeeRole === "ADMIN" || employeeRole === "SUPER_ADMIN") {
+    res.status(403).json({ error: "Admin accounts must be created through Admin Management." });
+    return;
+  }
+
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -487,7 +494,6 @@ router.post("/employees", requireAuth, requireRole(ADMIN_ONLY), async (req, res)
         status,
         assignedInterns: [],
       },
-      temporaryPassword,
     });
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
@@ -509,8 +515,8 @@ router.delete("/employees/:id", requireAuth, requireRole(ADMIN_ONLY), async (req
   try {
     await client.query("BEGIN");
 
-    const employee = await client.query<{ user_id: string; full_name: string }>(
-      `SELECT e.user_id, u.full_name
+    const employee = await client.query<{ user_id: string; full_name: string; role: string }>(
+      `SELECT e.user_id, u.full_name, u.role::text AS role
        FROM employees e
        JOIN users u ON u.user_id = e.user_id
        WHERE e.employee_code = $1
@@ -522,6 +528,12 @@ router.delete("/employees/:id", requireAuth, requireRole(ADMIN_ONLY), async (req
     if (!row) {
       await client.query("ROLLBACK");
       res.status(404).json({ error: "Employee not found." });
+      return;
+    }
+
+    if (row.role === "SUPER_ADMIN" || (req.authUser?.role !== "SUPER_ADMIN" && row.role === "ADMIN")) {
+      await client.query("ROLLBACK");
+      res.status(403).json({ error: "Super Admin accounts cannot be deleted here; Admin accounts require Super Admin authorization." });
       return;
     }
 
@@ -810,7 +822,6 @@ router.post("/interns", requireAuth, requireRole(INTERN_CREATORS), async (req, r
         skills: [],
         salary: monthlySalary ?? 0,
       },
-      temporaryPassword,
     });
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
@@ -891,9 +902,10 @@ router.put("/employees/:id", requireAuth, requireRole(ADMIN_ONLY), async (req, r
   try {
     await client.query("BEGIN");
 
-    const existing = await client.query<DbRow>(`
-      SELECT e.user_id
+    const existing = await client.query<{ user_id: string; role: string }>(`
+      SELECT e.user_id, u.role::text AS role
       FROM employees e
+      JOIN users u ON u.user_id = e.user_id
       WHERE e.employee_code = $1
       FOR UPDATE
     `, [employeeCode]);
@@ -902,6 +914,25 @@ router.put("/employees/:id", requireAuth, requireRole(ADMIN_ONLY), async (req, r
       await client.query("ROLLBACK");
       res.status(404).json({ error: "Employee not found." });
       return;
+    }
+
+    if (existing.rows[0].role === "SUPER_ADMIN") {
+      await client.query("ROLLBACK");
+      res.status(403).json({ error: "Super Admin accounts cannot be modified through employee management." });
+      return;
+    }
+
+    if (req.authUser?.role !== "SUPER_ADMIN") {
+      if (existing.rows[0].role === "ADMIN") {
+        await client.query("ROLLBACK");
+        res.status(403).json({ error: "Only Super Admin can modify Admin accounts." });
+        return;
+      }
+      if (role === "ADMIN" || role === "SUPER_ADMIN") {
+        await client.query("ROLLBACK");
+        res.status(403).json({ error: "Only Super Admin can assign the Admin role." });
+        return;
+      }
     }
 
     await client.query(
@@ -944,13 +975,27 @@ router.patch("/employees/:id/status", requireAuth, requireRole(ADMIN_ONLY), asyn
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const empResult = await client.query<{ user_id: string }>(
-      "SELECT user_id FROM employees WHERE employee_code = $1 FOR UPDATE",
+    const empResult = await client.query<{ user_id: string; role: string }>(
+      `SELECT e.user_id, u.role::text AS role
+       FROM employees e
+       JOIN users u ON u.user_id = e.user_id
+       WHERE e.employee_code = $1
+       FOR UPDATE`,
       [employeeCode]
     );
     if (!empResult.rows[0]) {
       await client.query("ROLLBACK");
       res.status(404).json({ error: "Employee not found." });
+      return;
+    }
+    if (empResult.rows[0].role === "SUPER_ADMIN") {
+      await client.query("ROLLBACK");
+      res.status(403).json({ error: "Super Admin accounts cannot be changed through employee management." });
+      return;
+    }
+    if (req.authUser?.role !== "SUPER_ADMIN" && empResult.rows[0].role === "ADMIN") {
+      await client.query("ROLLBACK");
+      res.status(403).json({ error: "Only Super Admin can change Admin account status." });
       return;
     }
     const userId = empResult.rows[0].user_id;
@@ -999,13 +1044,27 @@ router.patch("/employees/:id/resignation", requireAuth, requireRole(ADMIN_ONLY),
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const empResult = await client.query<{ user_id: string }>(
-      "SELECT user_id FROM employees WHERE employee_code = $1 FOR UPDATE",
+    const empResult = await client.query<{ user_id: string; role: string }>(
+      `SELECT e.user_id, u.role::text AS role
+       FROM employees e
+       JOIN users u ON u.user_id = e.user_id
+       WHERE e.employee_code = $1
+       FOR UPDATE`,
       [employeeCode]
     );
     if (!empResult.rows[0]) {
       await client.query("ROLLBACK");
       res.status(404).json({ error: "Employee not found." });
+      return;
+    }
+    if (empResult.rows[0].role === "SUPER_ADMIN") {
+      await client.query("ROLLBACK");
+      res.status(403).json({ error: "Super Admin accounts cannot be changed through employee management." });
+      return;
+    }
+    if (req.authUser?.role !== "SUPER_ADMIN" && empResult.rows[0].role === "ADMIN") {
+      await client.query("ROLLBACK");
+      res.status(403).json({ error: "Only Super Admin can change Admin account status." });
       return;
     }
     const userId = empResult.rows[0].user_id;

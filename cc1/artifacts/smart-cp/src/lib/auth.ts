@@ -1,6 +1,6 @@
 import { toResourceTerminology } from "@/lib/terminology";
 
-export type AuthRole = "ADMIN" | "EMPLOYEE" | "INTERN" | "HR" | "MANAGER";
+export type AuthRole = "SUPER_ADMIN" | "ADMIN" | "EMPLOYEE" | "INTERN" | "HR" | "MANAGER";
 export type NavigationRole = "admin" | "employee" | "intern" | "hr" | "manager";
 
 export interface AuthUser {
@@ -54,6 +54,7 @@ export function normalizeAuthRole(role: unknown): AuthRole | null {
 
   const normalized = role.trim().toUpperCase();
   switch (normalized) {
+    case "SUPER_ADMIN":
     case "ADMIN":
     case "EMPLOYEE":
     case "INTERN":
@@ -68,10 +69,16 @@ export function normalizeAuthRole(role: unknown): AuthRole | null {
   }
 }
 
+export function hasAdminAccess(role: AuthRole | null | undefined): boolean {
+  return role === "ADMIN" || role === "SUPER_ADMIN";
+}
+
 export function roleToDashboardPath(role: unknown): string {
   const normalizedRole = normalizeAuthRole(role);
 
   switch (normalizedRole) {
+    case "SUPER_ADMIN":
+      return "/superadmin/dashboard";
     case "ADMIN":
       return "/admin/dashboard";
     case "EMPLOYEE":
@@ -91,6 +98,8 @@ export function roleToNavigationRole(role: unknown): NavigationRole {
   const normalizedRole = normalizeAuthRole(role);
 
   switch (normalizedRole) {
+    case "SUPER_ADMIN":
+      return "admin";
     case "ADMIN":
       return "admin";
     case "EMPLOYEE":

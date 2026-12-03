@@ -11,7 +11,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
 import { leaveRequests as initialLeaveRequests, type LeaveRequest } from "@/data/mockData";
-import { getAuthSession } from "@/lib/auth";
+import { getAuthSession, hasAdminAccess } from "@/lib/auth";
 import { APP_DATA_UPDATED_EVENT, apiJson } from "@/lib/api";
 
 type Leave = LeaveRequest;
@@ -36,7 +36,7 @@ const INITIAL_LIST: Leave[] = initialLeaveRequests.map(l => ({
 export default function LeaveManagement() {
   const { toast } = useToast();
   const session = getAuthSession();
-  const canProcessLeave = session?.user.role === "ADMIN";
+  const canProcessLeave = hasAdminAccess(session?.user.role);
   const [leaveList, setLeaveList] = useState<Leave[]>(INITIAL_LIST);
   const [loading, setLoading] = useState(false);
   const [processingId, setProcessingId] = useState<string | null>(null);

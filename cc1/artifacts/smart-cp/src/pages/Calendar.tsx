@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import {
   ChevronLeft, ChevronRight, Plus, X, Clock, MapPin, Edit2, Trash2,
-  CalendarDays, List, LayoutGrid, Calendar as CalendarIcon,
+  CalendarDays, List, LayoutGrid, Calendar as CalendarIcon, Repeat,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -15,31 +15,59 @@ import { events as initialMockEvents, students, staff } from "@/data/mockData";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 import { getAuthSession } from "@/lib/auth";
+import { apiJson } from "@/lib/api";
 
 type CalendarEvent = {
   id: string; date: string; title: string; type: string;
   description?: string; time?: string; session?: string;
   priority?: string; assignedMembers?: string[]; location?: string;
   meetingLink?: string; meetingId?: string;
+  endTime?: string; projectId?: string; projectName?: string; sprintId?: string; sprintName?: string;
+  seriesId?: string; isRecurring?: boolean; seriesStartDate?: string; seriesEndDate?: string;
+  recurrenceFrequency?: RecurrenceFrequency; recurrenceDays?: number[];
 };
+
+type RecurrenceFrequency = "NONE" | "WEEKDAYS" | "CUSTOM";
 
 type EventForm = {
   title: string; description: string; date: string; time: string;
   session: string; priority: string; assignedMembers: string[]; location: string; type: string;
   meetingLink: string; meetingId: string;
+  endDate: string; endTime: string; recurrenceFrequency: RecurrenceFrequency; recurrenceDays: number[];
+  projectId: string; sprintId: string;
 };
 
-type ViewMode = "month" | "week" | "agenda";
+type ViewMode = "month" | "week" | "day" | "agenda";
+type SeriesScope = "event" | "series";
+type ProjectOption = {
+  id: string;
+  name: string;
+  members?: Array<{ userId: string; name: string; appRole: string }>;
+};
+type SprintTask = { assigned_to?: string; assigned_name?: string; assigned_role?: string };
+type SprintOption = {
+  id: string;
+  name: string;
+  startDate: string;
+  endDate: string;
+  tasks?: SprintTask[];
+};
 
 const EMPTY_FORM: EventForm = {
   title: "", description: "", date: "", time: "",
   session: "", priority: "Medium", assignedMembers: [], location: "", type: "Meeting",
   meetingLink: "", meetingId: "",
+  endDate: "", endTime: "", recurrenceFrequency: "NONE", recurrenceDays: [1, 2, 3, 4, 5],
+  projectId: "", sprintId: "",
 };
 
-const EVENT_TYPES = ["Deadline", "Meeting", "Leave", "Event", "Sprint", "Task"];
+const EVENT_TYPES = ["Deadline", "Meeting", "Leave", "Event", "Sprint", "Sprint Meeting", "Task"];
 const PRIORITIES  = ["Critical", "High", "Medium", "Low"];
 const SESSIONS    = ["Forenoon", "Afternoon"];
+const WEEKDAYS = [
+  { day: 0, label: "Sun" }, { day: 1, label: "Mon" }, { day: 2, label: "Tue" },
+  { day: 3, label: "Wed" }, { day: 4, label: "Thu" }, { day: 5, label: "Fri" }, { day: 6, label: "Sat" },
+];
 
 function sessionFromTime(time: string) {
   if (!time) return "";
@@ -55,12 +83,13 @@ const EVENT_COLORS: Record<string, string> = {
   Event:    "bg-green-100 text-green-700 border-green-200",
   Holiday:  "bg-rose-100 text-rose-700 border-rose-200",
   Sprint:   "bg-blue-100 text-blue-700 border-blue-200",
+  "Sprint Meeting": "bg-indigo-100 text-indigo-800 border-indigo-300",
   Task:     "bg-sky-100 text-sky-700 border-sky-200",
 };
 
 const DOT_COLORS: Record<string, string> = {
   Deadline: "bg-red-500", Meeting: "bg-purple-500",
-  Leave: "bg-yellow-500", Event: "bg-green-500", Sprint: "bg-blue-500", Task: "bg-sky-500",
+  Leave: "bg-yellow-500", Event: "bg-green-500", Sprint: "bg-blue-500", "Sprint Meeting": "bg-indigo-600", Task: "bg-sky-500",
   Holiday: "bg-rose-500",
 };
 
@@ -74,13 +103,27 @@ const MONTH_NAMES = [
 ];
 const DAY_NAMES = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
 
+function localDateString(date: Date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function sprintEmployeeNames(sprint?: SprintOption) {
+  return [...new Set((sprint?.tasks ?? []).flatMap(task =>
+    task.assigned_role?.toUpperCase() === "EMPLOYEE" && task.assigned_name ? [task.assigned_name] : []
+  ))];
+}
+
 const ALL_MEMBERS = [
   ...students.map(s => ({ id: s.id, name: s.name, role: "Intern" as const })),
   ...staff.map(s => ({ id: s.id, name: s.name, role: "Resource" as const })),
 ];
 
 // ── Member Multi-Select ───────────────────────────────────────────────────
-function MemberMultiSelect({ selected, onChange }: { selected: string[]; onChange: (v: string[]) => void }) {
+function MemberMultiSelect({ selected, onChange, allowedMembers }: {
+  selected: string[];
+  onChange: (v: string[]) => void;
+  allowedMembers?: string[];
+}) {
   const [search, setSearch] = useState("");
   const [memberList, setMemberList] = useState<Array<{ id: string; name: string; role: "Resource" | "Intern" }>>(ALL_MEMBERS);
 
@@ -109,7 +152,10 @@ function MemberMultiSelect({ selected, onChange }: { selected: string[]; onChang
     return () => { cancelled = true; };
   }, []);
 
-  const filtered = memberList.filter(m => m.name.toLowerCase().includes(search.toLowerCase()));
+  const filtered = memberList.filter(m =>
+    (!allowedMembers || allowedMembers.includes(m.name)) &&
+    m.name.toLowerCase().includes(search.toLowerCase())
+  );
   const toggle = (name: string) =>
     onChange(selected.includes(name) ? selected.filter(n => n !== name) : [...selected, name]);
 
@@ -153,30 +199,82 @@ function MemberMultiSelect({ selected, onChange }: { selected: string[]; onChang
 }
 
 // ── Add / Edit Dialog ─────────────────────────────────────────────────────
-function AddEventDialog({ open, onClose, onSave, editingEvent, prefilledDate }: {
-  open: boolean; onClose: () => void; onSave: (form: EventForm) => void; editingEvent: CalendarEvent | null; prefilledDate?: string;
+function AddEventDialog({ open, onClose, onSave, editingEvent, prefilledDate, scope }: {
+  open: boolean; onClose: () => void; onSave: (form: EventForm) => Promise<boolean>;
+  editingEvent: CalendarEvent | null; prefilledDate?: string; scope: SeriesScope;
 }) {
   const [form, setForm] = useState<EventForm>(EMPTY_FORM);
+  const [projects, setProjects] = useState<ProjectOption[]>([]);
+  const [sprints, setSprints] = useState<SprintOption[]>([]);
+  const [isSaving, setIsSaving] = useState(false);
   const { toast } = useToast();
 
   useEffect(() => {
     if (open) {
+      setIsSaving(false);
       setForm(editingEvent ? {
-        title: editingEvent.title, description: editingEvent.description ?? "",
-        date: editingEvent.date, time: editingEvent.time ?? "",
-        session: editingEvent.session ?? sessionFromTime(editingEvent.time ?? ""), priority: editingEvent.priority ?? "Medium",
-        assignedMembers: editingEvent.assignedMembers ?? [], location: editingEvent.location ?? "",
-        type: editingEvent.type, meetingLink: editingEvent.meetingLink ?? "", meetingId: editingEvent.meetingId ?? "",
-      } : { ...EMPTY_FORM, date: prefilledDate ?? "" });
+        ...EMPTY_FORM,
+        title: editingEvent.title,
+        description: editingEvent.description ?? "",
+        date: scope === "series" ? editingEvent.seriesStartDate || editingEvent.date : editingEvent.date,
+        endDate: scope === "series" ? editingEvent.seriesEndDate || editingEvent.date : editingEvent.date,
+        time: editingEvent.time ?? "",
+        endTime: editingEvent.endTime ?? "",
+        session: editingEvent.session ?? sessionFromTime(editingEvent.time ?? ""),
+        priority: editingEvent.priority ?? "Medium",
+        assignedMembers: editingEvent.assignedMembers ?? [],
+        location: editingEvent.location ?? "",
+        type: editingEvent.type,
+        meetingLink: editingEvent.meetingLink ?? "",
+        meetingId: editingEvent.meetingId ?? "",
+        recurrenceFrequency: scope === "series" ? editingEvent.recurrenceFrequency ?? "WEEKDAYS" : "NONE",
+        recurrenceDays: scope === "series" ? editingEvent.recurrenceDays ?? [1, 2, 3, 4, 5] : [],
+        projectId: editingEvent.projectId ?? "",
+        sprintId: editingEvent.sprintId ?? "",
+      } : { ...EMPTY_FORM, date: prefilledDate ?? "", endDate: prefilledDate ?? "" });
+      apiJson<{ projects: ProjectOption[] }>("/projects")
+        .then(payload => setProjects(payload.projects))
+        .catch(error => toast({ title: "Unable to load projects", description: error instanceof Error ? error.message : "Try again.", variant: "destructive" }));
     }
-  }, [open, editingEvent, prefilledDate]);
+  }, [open, editingEvent, prefilledDate, scope, toast]);
 
-  const handleSave = () => {
+  useEffect(() => {
+    if (!open || !form.projectId) {
+      setSprints([]);
+      return;
+    }
+    let cancelled = false;
+    apiJson<{ sprints: SprintOption[] }>(`/projects/${encodeURIComponent(form.projectId)}/sprints`)
+      .then(payload => { if (!cancelled) setSprints(payload.sprints); })
+      .catch(error => {
+        if (!cancelled) {
+          setSprints([]);
+          toast({ title: "Unable to load sprints", description: error instanceof Error ? error.message : "Try again.", variant: "destructive" });
+        }
+      });
+    return () => { cancelled = true; };
+  }, [open, form.projectId, toast]);
+
+  const selectedSprint = sprints.find(sprint => sprint.id === form.sprintId);
+  const allowedSprintParticipants = sprintEmployeeNames(selectedSprint);
+
+  const handleSave = async () => {
     if (!form.title.trim()) { toast({ title: "Title is required", variant: "destructive" }); return; }
     if (!form.date) { toast({ title: "Date is required", variant: "destructive" }); return; }
     if (!form.time) { toast({ title: "Time is required", variant: "destructive" }); return; }
-    if (!form.location.trim() && !form.meetingLink.trim()) { toast({ title: "Location or meeting link is required", variant: "destructive" }); return; }
-    onSave(form); onClose();
+    if (!form.endDate || form.endDate < form.date) { toast({ title: "End date cannot be earlier than start date", variant: "destructive" }); return; }
+    if (!form.endTime || form.endTime <= form.time) { toast({ title: "End time must be after start time", variant: "destructive" }); return; }
+    if (form.type === "Sprint Meeting" && (!form.projectId || !form.sprintId)) {
+      toast({ title: "Select a project and sprint", variant: "destructive" });
+      return;
+    }
+    setIsSaving(true);
+    try {
+      const saved = await onSave(form);
+      if (saved) onClose();
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleTimeChange = (time: string) => {
@@ -194,18 +292,45 @@ function AddEventDialog({ open, onClose, onSave, editingEvent, prefilledDate }: 
             <Label>Meeting Title <span className="text-destructive">*</span></Label>
             <Input placeholder="e.g. Team Standup" value={form.title} onChange={e => setForm(f => ({ ...f, title: e.target.value }))} />
           </div>
-          <div className="space-y-1.5">
-            <Label>Description</Label>
-            <Textarea placeholder="Brief description…" rows={2} value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} />
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <Label>Meeting Type</Label>
+              <Select value={form.type} onValueChange={value => setForm(current => ({
+                ...current,
+                type: value,
+                title: value === "Sprint Meeting" && !current.title ? "Sprint Standup Meeting" : current.title,
+                description: value === "Sprint Meeting" && !current.description ? "Daily sprint progress discussion" : current.description,
+                time: value === "Sprint Meeting" && !current.time ? "10:00" : current.time,
+                endTime: value === "Sprint Meeting" && !current.endTime ? "10:15" : current.endTime,
+                recurrenceFrequency: value === "Sprint Meeting" ? "WEEKDAYS" : "NONE",
+              }))}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>{EVENT_TYPES.map(type => <SelectItem key={type} value={type}>{type}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label>Priority</Label>
+              <Select value={form.priority} onValueChange={value => setForm(f => ({ ...f, priority: value }))}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>{PRIORITIES.map(priority => <SelectItem key={priority} value={priority}>{priority}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5"><Label>Date <span className="text-destructive">*</span></Label><Input type="date" value={form.date} onChange={e => setForm(f => ({ ...f, date: e.target.value }))} /></div>
+            <div className="space-y-1.5"><Label>Start Date <span className="text-destructive">*</span></Label><Input type="date" value={form.date} onChange={e => setForm(f => ({ ...f, date: e.target.value, endDate: f.endDate < e.target.value ? e.target.value : f.endDate }))} /></div>
+            <div className="space-y-1.5"><Label>End Date <span className="text-destructive">*</span></Label><Input type="date" min={form.date} value={form.endDate} onChange={e => setForm(f => ({ ...f, endDate: e.target.value }))} /></div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
-              <Label>Time <span className="text-destructive">*</span></Label>
+              <Label>Start Time <span className="text-destructive">*</span></Label>
               <div className="relative">
                 <Input type="time" className="pr-10" value={form.time} onChange={e => handleTimeChange(e.target.value)} />
                 <Clock size={15} className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
               </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label>End Time <span className="text-destructive">*</span></Label>
+              <Input type="time" value={form.endTime} onChange={e => setForm(f => ({ ...f, endTime: e.target.value }))} />
             </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
@@ -217,36 +342,96 @@ function AddEventDialog({ open, onClose, onSave, editingEvent, prefilledDate }: 
               </Select>
               <p className="text-[10px] text-muted-foreground">Auto-selected from time.</p>
             </div>
-            <div className="space-y-1.5">
-              <Label>Priority</Label>
-              <Select value={form.priority} onValueChange={v => setForm(f => ({ ...f, priority: v }))}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>{PRIORITIES.map(p => <SelectItem key={p} value={p}>{p}</SelectItem>)}</SelectContent>
-              </Select>
-            </div>
           </div>
+          {form.type === "Sprint Meeting" && (
+            <>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label>Project <span className="text-destructive">*</span></Label>
+                  <Select value={form.projectId} onValueChange={value => setForm(current => ({ ...current, projectId: value, sprintId: "", assignedMembers: [] }))}>
+                    <SelectTrigger><SelectValue placeholder="Select project" /></SelectTrigger>
+                    <SelectContent>{projects.map(project => <SelectItem key={project.id} value={project.id}>{project.name}</SelectItem>)}</SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Sprint <span className="text-destructive">*</span></Label>
+                  <Select value={form.sprintId} onValueChange={value => {
+                    const sprint = sprints.find(item => item.id === value);
+                    const assignedNames = sprintEmployeeNames(sprint);
+                    setForm(current => ({
+                      ...current,
+                      sprintId: value,
+                      date: sprint?.startDate || current.date,
+                      endDate: sprint?.endDate || current.endDate,
+                      assignedMembers: assignedNames,
+                    }));
+                  }} disabled={!form.projectId}>
+                    <SelectTrigger><SelectValue placeholder={form.projectId ? "Select sprint" : "Select project first"} /></SelectTrigger>
+                    <SelectContent>{sprints.map(sprint => <SelectItem key={sprint.id} value={sprint.id}>{sprint.name} ({sprint.startDate} – {sprint.endDate})</SelectItem>)}</SelectContent>
+                  </Select>
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Recurrence</Label>
+                <Select value={form.recurrenceFrequency} onValueChange={value => setForm(current => ({
+                  ...current,
+                  recurrenceFrequency: value as RecurrenceFrequency,
+                  recurrenceDays: value === "WEEKDAYS" ? [1, 2, 3, 4, 5] : value === "NONE" ? [] : current.recurrenceDays,
+                }))}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="WEEKDAYS">Every weekday (Mon–Fri)</SelectItem>
+                    <SelectItem value="CUSTOM">Selected working days</SelectItem>
+                    <SelectItem value="NONE">One meeting only</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              {form.recurrenceFrequency === "CUSTOM" && (
+                <div className="space-y-1.5">
+                  <Label>Working Days</Label>
+                  <div className="flex flex-wrap gap-2">
+                    {WEEKDAYS.map(({ day, label }) => {
+                      const selected = form.recurrenceDays.includes(day);
+                      return (
+                        <Button key={day} type="button" size="sm" variant={selected ? "default" : "outline"} onClick={() => setForm(current => ({
+                          ...current,
+                          recurrenceDays: selected
+                            ? current.recurrenceDays.filter(value => value !== day)
+                            : [...current.recurrenceDays, day].sort((a, b) => a - b),
+                        }))}>{label}</Button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
           <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <Label>Event Type</Label>
-              <Select value={form.type} onValueChange={v => setForm(f => ({ ...f, type: v }))}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>{EVENT_TYPES.map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}</SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1.5"><Label>Location</Label><Input placeholder="e.g. Room 204" value={form.location} onChange={e => setForm(f => ({ ...f, location: e.target.value }))} /></div>
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5"><Label>Meeting Link</Label><Input placeholder="https://meet.example.com/team" value={form.meetingLink} onChange={e => setForm(f => ({ ...f, meetingLink: e.target.value }))} /></div>
-            <div className="space-y-1.5"><Label>Meeting ID <span className="text-xs text-muted-foreground">(optional)</span></Label><Input placeholder="CCG-123-456" value={form.meetingId} onChange={e => setForm(f => ({ ...f, meetingId: e.target.value }))} /></div>
+            <div className="space-y-1.5"><Label>Location</Label><Input placeholder="Optional" value={form.location} onChange={e => setForm(f => ({ ...f, location: e.target.value }))} /></div>
+            <div className="space-y-1.5"><Label>Meeting Link</Label><Input placeholder="Optional URL" value={form.meetingLink} onChange={e => setForm(f => ({ ...f, meetingLink: e.target.value }))} /></div>
           </div>
           <div className="space-y-1.5">
-            <Label>Assigned Members</Label>
-            <MemberMultiSelect selected={form.assignedMembers} onChange={v => setForm(f => ({ ...f, assignedMembers: v }))} />
+            <Label>Meeting Description</Label>
+            <Textarea placeholder={form.type === "Sprint Meeting" ? "Daily sprint progress discussion" : "Brief description…"} rows={2} value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <Label>Meeting ID <span className="text-xs text-muted-foreground">(optional)</span></Label>
+              <Input placeholder="CCG-123-456" value={form.meetingId} onChange={e => setForm(f => ({ ...f, meetingId: e.target.value }))} />
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <Label>Participants</Label>
+            <MemberMultiSelect
+              selected={form.assignedMembers}
+              onChange={value => setForm(f => ({ ...f, assignedMembers: value }))}
+              allowedMembers={form.type === "Sprint Meeting" ? allowedSprintParticipants : undefined}
+            />
           </div>
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={handleSave}>{editingEvent ? "Update Meeting" : "Schedule Meeting"}</Button>
+          <Button onClick={handleSave} disabled={isSaving}>{isSaving ? "Saving…" : editingEvent ? "Update Meeting" : "Schedule Meeting"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -266,6 +451,7 @@ function EventDetailDialog({ event, open, onClose, onEdit, onDelete, canModify }
             <Badge variant="outline" className={cn("text-xs", EVENT_COLORS[eventTypeKey(event.type)] ?? "")}>{eventTypeKey(event.type)}</Badge>
             {event.priority && <Badge variant="outline" className="text-xs">{event.priority}</Badge>}
             {event.session  && <Badge variant="outline" className="text-xs">{event.session}</Badge>}
+            {event.isRecurring && <Badge variant="outline" className="text-xs gap-1"><Repeat size={11} /> Recurring</Badge>}
           </div>
           <DialogTitle className="text-lg mt-1">{event.title}</DialogTitle>
         </DialogHeader>
@@ -276,7 +462,10 @@ function EventDetailDialog({ event, open, onClose, onEdit, onDelete, canModify }
               <Clock size={14} className="text-muted-foreground mt-0.5 shrink-0" />
               <div>
                 <p className="font-medium">{event.date}</p>
-                {event.time && <p className="text-xs text-muted-foreground">{event.time}{event.session ? ` · ${event.session}` : ""}</p>}
+                {event.time && <p className="text-xs text-muted-foreground">{event.time}{event.endTime ? ` – ${event.endTime}` : ""}{event.session ? ` · ${event.session}` : ""}</p>}
+                {event.isRecurring && event.seriesStartDate && event.seriesEndDate && (
+                  <p className="text-xs text-muted-foreground">Series: {event.seriesStartDate} – {event.seriesEndDate}</p>
+                )}
               </div>
             </div>
             {event.location && (
@@ -286,9 +475,15 @@ function EventDetailDialog({ event, open, onClose, onEdit, onDelete, canModify }
               </div>
             )}
           </div>
+          {(event.projectName || event.sprintName) && (
+            <div className="text-sm space-y-1">
+              {event.projectName && <p><span className="font-medium">Project:</span> {event.projectName}</p>}
+              {event.sprintName && <p><span className="font-medium">Sprint:</span> {event.sprintName}</p>}
+            </div>
+          )}
           {event.assignedMembers && event.assignedMembers.length > 0 && (
             <div>
-              <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-1.5">Assigned Members</p>
+              <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-1.5">Participants</p>
               <div className="flex flex-wrap gap-1">
                 {event.assignedMembers.map(m => <span key={m} className="bg-primary/10 text-primary text-xs px-2 py-0.5 rounded-full">{m}</span>)}
               </div>
@@ -361,6 +556,8 @@ function WeekView({ currentDate, events, onEventClick }: {
               <div key={d.toISOString()} className={cn("border-r last:border-r-0 p-0.5 space-y-0.5", d.toDateString() === today && "bg-primary/3")}>
                 {dayEvts.map(evt => (
                   <div key={evt.id} className={cn("text-[9px] font-medium px-1 py-0.5 rounded cursor-pointer truncate border", EVENT_COLORS[eventTypeKey(evt.type)] ?? "bg-blue-100 text-blue-700")} onClick={() => onEventClick(evt)}>
+                    {evt.time && <span className="mr-1">{evt.time}</span>}
+                    {evt.isRecurring && <Repeat size={9} className="inline mr-1" aria-label="Recurring meeting" />}
                     {evt.title}
                   </div>
                 ))}
@@ -412,7 +609,8 @@ function AgendaView({ events, onEventClick }: { events: CalendarEvent[]; onEvent
                   <div className="flex-1 min-w-0">
                     <p className="font-semibold text-sm truncate">{evt.title}</p>
                     <div className="flex items-center gap-2 mt-0.5">
-                      {evt.time && <span className="text-[10px] opacity-80">{evt.time}</span>}
+                      {evt.time && <span className="text-[10px] opacity-80">{evt.time}{evt.endTime ? ` – ${evt.endTime}` : ""}</span>}
+                      {evt.isRecurring && <Repeat size={11} aria-label="Recurring meeting" />}
                       {evt.location && <span className="text-[10px] opacity-70 flex items-center gap-0.5"><MapPin size={9} />{evt.location}</span>}
                     </div>
                   </div>
@@ -441,6 +639,8 @@ export default function CalendarPage() {
   const [prefilledDate, setPrefilledDate] = useState<string>("");
   const [selectedEvent, setSelectedEvent] = useState<CalendarEvent | null>(null);
   const [showDetailDialog, setShowDetailDialog] = useState(false);
+  const [scopePromptAction, setScopePromptAction] = useState<"edit" | "delete" | null>(null);
+  const [editScope, setEditScope] = useState<SeriesScope>("event");
 
   const loadEvents = async () => {
     try {
@@ -465,19 +665,36 @@ export default function CalendarPage() {
             description: h.holidayType || h.category || "Government Holiday",
           });
         });
+      } else {
+        toast({
+          title: "Unable to load holidays",
+          description: holidaysRes.status === "rejected" && holidaysRes.reason instanceof Error
+            ? holidaysRes.reason.message
+            : holidaysRes.status === "fulfilled"
+              ? holidaysRes.value?.error ?? "Try again."
+              : "Try again.",
+          variant: "destructive",
+        });
       }
 
-      if (backendEvents.length > 0) {
-        setCalEvents(backendEvents);
+      if (eventsRes.status !== "fulfilled" || !Array.isArray(eventsRes.value?.events)) {
+        throw eventsRes.status === "rejected"
+          ? eventsRes.reason
+          : new Error(eventsRes.value?.error ?? "Unable to load calendar events.");
       }
-    } catch {
-      // Keep existing
+      setCalEvents(backendEvents);
+    } catch (error) {
+      toast({
+        title: "Unable to load calendar events",
+        description: error instanceof Error ? error.message : "Try again.",
+        variant: "destructive",
+      });
     }
   };
 
   useEffect(() => {
     loadEvents();
-  }, [currentDate.getFullYear()]);
+  }, [currentDate.getFullYear(), toast]);
 
   const year = currentDate.getFullYear();
   const month = currentDate.getMonth();
@@ -496,7 +713,11 @@ export default function CalendarPage() {
   });
 
   const nav = (delta: number) => {
-    if (viewMode === "week") {
+    if (viewMode === "day") {
+      const date = new Date(currentDate);
+      date.setDate(date.getDate() + delta);
+      setCurrentDate(date);
+    } else if (viewMode === "week") {
       const d = new Date(currentDate);
       d.setDate(d.getDate() + delta * 7);
       setCurrentDate(d);
@@ -505,8 +726,8 @@ export default function CalendarPage() {
     }
   };
 
-  const handleSaveEvent = async (form: EventForm) => {
-    if (!canModifyCalendar) return;
+  const handleSaveEvent = async (form: EventForm): Promise<boolean> => {
+    if (!canModifyCalendar) return false;
     try {
       if (editingEvent) {
         const res = await fetch(`/api/events/${encodeURIComponent(editingEvent.id)}`, {
@@ -515,13 +736,21 @@ export default function CalendarPage() {
             "Content-Type": "application/json",
             Authorization: `Bearer ${getAuthSession()?.token}`,
           },
-          body: JSON.stringify(form),
+          body: JSON.stringify({ ...form, scope: editScope }),
         });
         if (res.ok) {
           const payload = await res.json();
-          setCalEvents(prev => prev.map(e => e.id === editingEvent.id ? { ...e, ...payload.event } : e));
+          if (editScope === "series" && Array.isArray(payload.events)) {
+            setCalEvents(prev => [
+              ...prev.filter(event => event.seriesId !== editingEvent.seriesId),
+              ...payload.events,
+            ]);
+          } else if (payload.event) {
+            setCalEvents(prev => prev.map(event => event.id === editingEvent.id ? payload.event : event));
+          }
         } else {
-          setCalEvents(prev => prev.map(e => e.id === editingEvent.id ? { ...e, ...form } : e));
+          toast({ title: "Unable to update event", description: (await res.json().catch(() => null))?.error ?? "Try again.", variant: "destructive" });
+          return false;
         }
         toast({ title: "Event updated", description: `"${form.title}" has been updated.` });
       } else {
@@ -535,36 +764,54 @@ export default function CalendarPage() {
         });
         if (res.ok) {
           const payload = await res.json();
-          setCalEvents(prev => [...prev, payload.event]);
+          const createdEvents = payload.events ?? (payload.event ? [payload.event] : []);
+          setCalEvents(prev => [...prev, ...createdEvents]);
         } else {
-          setCalEvents(prev => [...prev, { id: `EVT${Date.now()}`, ...form }]);
+          toast({ title: "Unable to create event", description: (await res.json().catch(() => null))?.error ?? "Try again.", variant: "destructive" });
+          return false;
         }
         toast({ title: "Event created", description: `"${form.title}" added to calendar.` });
       }
-    } catch {
-      // Fallback local update
-      if (editingEvent) {
-        setCalEvents(prev => prev.map(e => e.id === editingEvent.id ? { ...e, ...form } : e));
-      } else {
-        setCalEvents(prev => [...prev, { id: `EVT${Date.now()}`, ...form }]);
-      }
+    } catch (error) {
+      toast({
+        title: "Unable to save event",
+        description: error instanceof Error ? error.message : "Try again.",
+        variant: "destructive",
+      });
+      return false;
     }
     setEditingEvent(null);
+    return true;
   };
 
-  const handleDeleteEvent = async () => {
+  const handleDeleteEvent = async (scope: SeriesScope = "event") => {
     if (!canModifyCalendar) return;
     if (!selectedEvent) return;
     try {
-      await fetch(`/api/events/${encodeURIComponent(selectedEvent.id)}`, {
+      const res = await fetch(`/api/events/${encodeURIComponent(selectedEvent.id)}${scope === "series" ? "?scope=series" : ""}`, {
         method: "DELETE",
         headers: { Authorization: `Bearer ${getAuthSession()?.token}` },
       });
-    } catch {
-      // Fallback
+      if (!res.ok) {
+        const payload = await res.json().catch(() => null);
+        throw new Error(payload?.error ?? "Unable to delete event.");
+      }
+      const payload = await res.json();
+      const deletedIds = new Set<string>(payload.deletedIds ?? [selectedEvent.id]);
+      setCalEvents(prev => prev.filter(event => !deletedIds.has(event.id)));
+    } catch (error) {
+      toast({
+        title: "Unable to delete event",
+        description: error instanceof Error ? error.message : "Try again.",
+        variant: "destructive",
+      });
+      return;
     }
-    setCalEvents(prev => prev.filter(e => e.id !== selectedEvent.id));
-    toast({ title: "Event deleted", description: `"${selectedEvent.title}" removed.`, variant: "destructive" });
+    toast({
+      title: scope === "series" ? "Meeting series cancelled" : "Event deleted",
+      description: scope === "series" ? `"${selectedEvent.title}" series removed.` : `"${selectedEvent.title}" removed.`,
+      variant: "destructive",
+    });
     setShowDetailDialog(false);
     setSelectedEvent(null);
   };
@@ -582,12 +829,15 @@ export default function CalendarPage() {
   const VIEW_TABS: { id: ViewMode; label: string; icon: React.ElementType }[] = [
     { id: "month",  label: "Month",  icon: LayoutGrid },
     { id: "week",   label: "Week",   icon: CalendarIcon },
+    { id: "day",    label: "Day",    icon: CalendarDays },
     { id: "agenda", label: "Agenda", icon: List },
   ];
 
   const headerLabel = viewMode === "week"
     ? (() => { const s = new Date(currentDate); s.setDate(s.getDate()-s.getDay()); const e = new Date(s); e.setDate(e.getDate()+6); return `${s.toLocaleString("default",{month:"short",day:"numeric"})} – ${e.toLocaleString("default",{month:"short",day:"numeric",year:"numeric"})}`; })()
-    : currentDate.toLocaleString("default", { month: "long", year: "numeric" });
+    : viewMode === "day"
+      ? currentDate.toLocaleString("default", { weekday: "long", month: "long", day: "numeric", year: "numeric" })
+      : currentDate.toLocaleString("default", { month: "long", year: "numeric" });
 
   return (
     <div className="space-y-4">
@@ -687,6 +937,8 @@ export default function CalendarPage() {
                         {dayEvents.slice(0, 3).map(evt => (
                           <div key={evt.id} className={cn("text-[9px] font-medium px-1.5 py-0.5 rounded cursor-pointer truncate border flex items-center gap-1", EVENT_COLORS[eventTypeKey(evt.type)] ?? "bg-blue-100 text-blue-700 border-blue-200")} onClick={e => { e.stopPropagation(); handleEventClick(evt); }}>
                             <span className={cn("w-1.5 h-1.5 rounded-full shrink-0", DOT_COLORS[eventTypeKey(evt.type)] ?? "bg-blue-500")} />
+                            {evt.time && <span className="shrink-0">{evt.time}</span>}
+                            {evt.isRecurring && <Repeat size={9} className="shrink-0" aria-label="Recurring meeting" />}
                             {evt.title}
                           </div>
                         ))}
@@ -705,6 +957,14 @@ export default function CalendarPage() {
           {viewMode === "week" && (
             <Card className="shadow-sm overflow-hidden">
               <WeekView currentDate={currentDate} events={calEvents} onEventClick={handleEventClick} />
+            </Card>
+          )}
+
+          {viewMode === "day" && (
+            <Card className="shadow-sm">
+              <CardContent className="p-4">
+                <AgendaView events={calEvents.filter(event => event.date === localDateString(currentDate))} onEventClick={handleEventClick} />
+              </CardContent>
             </Card>
           )}
 
@@ -734,7 +994,7 @@ export default function CalendarPage() {
                   <span className={cn("w-2 h-2 rounded-full mt-1.5 shrink-0", DOT_COLORS[eventTypeKey(evt.type)] ?? "bg-blue-500")} />
                   <div className="min-w-0">
                     <p className="text-xs font-semibold truncate">{evt.title}</p>
-                    <p className="text-[10px] text-muted-foreground">{evt.date}{evt.time ? ` · ${evt.time}` : ""}</p>
+                    <p className="text-[10px] text-muted-foreground">{evt.date}{evt.time ? ` · ${evt.time}${evt.endTime ? ` – ${evt.endTime}` : ""}` : ""}</p>
                   </div>
                 </div>
               ))}
@@ -759,14 +1019,66 @@ export default function CalendarPage() {
       </div>
 
       {canModifyCalendar && (
-        <AddEventDialog open={showAddDialog} onClose={() => { setShowAddDialog(false); setEditingEvent(null); setPrefilledDate(""); }} onSave={handleSaveEvent} editingEvent={editingEvent} prefilledDate={prefilledDate} />
+        <AddEventDialog
+          open={showAddDialog}
+          onClose={() => { setShowAddDialog(false); setEditingEvent(null); setPrefilledDate(""); setEditScope("event"); }}
+          onSave={handleSaveEvent}
+          editingEvent={editingEvent}
+          prefilledDate={prefilledDate}
+          scope={editScope}
+        />
       )}
+      <Dialog open={scopePromptAction !== null} onOpenChange={open => { if (!open) setScopePromptAction(null); }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>{scopePromptAction === "edit" ? "Edit recurring meeting" : "Cancel recurring meeting"}</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">Apply this action to one meeting or the entire series?</p>
+          <DialogFooter className="flex-col sm:flex-row">
+            <Button variant="outline" onClick={() => {
+              const action = scopePromptAction;
+              setScopePromptAction(null);
+              if (action === "edit") {
+                setEditScope("event");
+                setShowDetailDialog(false);
+                setEditingEvent(selectedEvent);
+                setShowAddDialog(true);
+              } else {
+                void handleDeleteEvent("event");
+              }
+            }}>This meeting only</Button>
+            <Button variant={scopePromptAction === "delete" ? "destructive" : "default"} onClick={() => {
+              const action = scopePromptAction;
+              setScopePromptAction(null);
+              if (action === "edit") {
+                setEditScope("series");
+                setShowDetailDialog(false);
+                setEditingEvent(selectedEvent);
+                setShowAddDialog(true);
+              } else {
+                void handleDeleteEvent("series");
+              }
+            }}>{scopePromptAction === "edit" ? "Entire series" : "Cancel entire series"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <EventDetailDialog event={selectedEvent} open={showDetailDialog} onClose={() => setShowDetailDialog(false)}
         onEdit={() => {
           if (!canModifyCalendar) return;
+          if (selectedEvent?.isRecurring) {
+            setScopePromptAction("edit");
+            return;
+          }
+          setEditScope("event");
           setShowDetailDialog(false); setEditingEvent(selectedEvent); setShowAddDialog(true);
         }}
-        onDelete={handleDeleteEvent}
+        onDelete={() => {
+          if (selectedEvent?.isRecurring) {
+            setScopePromptAction("delete");
+            return;
+          }
+          void handleDeleteEvent("event");
+        }}
         canModify={canModifyCalendar}
       />
     </div>

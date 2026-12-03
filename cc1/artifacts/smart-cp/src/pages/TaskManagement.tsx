@@ -1274,7 +1274,7 @@ export default function TaskManagement() {
       {/* ── Header ──────────────────────────────────── */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Project Work Boards</h1>
+          <h1 className="text-2xl font-bold tracking-tight">Taskboard</h1>
           {selectedProject && (
             <p className="mt-1 text-sm text-muted-foreground">
               Project <span className="font-semibold text-foreground">#{selectedProject.id} · {selectedProject.name}</span>
@@ -1701,7 +1701,7 @@ export default function TaskManagement() {
           <div className="space-y-4 py-2">
             {selectedProject && (
               <div className="rounded-md bg-muted/40 px-3 py-2 text-sm">
-                Project <span className="font-semibold">#{selectedProject.id} · {selectedProject.name}</span>
+                Task <span className="font-semibold">#{selectedProject.id} · {selectedProject.name}</span>
               </div>
             )}
             <div className="space-y-1.5">

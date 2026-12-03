@@ -1,10 +1,10 @@
 import { sql } from "drizzle-orm";
-import { pgTable, serial, text, integer, timestamp, pgEnum, uniqueIndex } from "drizzle-orm/pg-core";
+import { pgTable, serial, text, integer, timestamp, pgEnum, uniqueIndex, boolean } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 
 export const dmsRoleEnum = pgEnum("dms_role", ["admin", "staff"]);
-export const userRoleEnum = pgEnum("user_role", ["ADMIN", "EMPLOYEE", "INTERN", "HR", "MANAGER"]);
+export const userRoleEnum = pgEnum("user_role", ["SUPER_ADMIN", "ADMIN", "EMPLOYEE", "INTERN", "HR", "MANAGER"]);
 export const userStatusEnum = pgEnum("user_status", ["Active", "Inactive"]);
 
 export const usersTable = pgTable("users", {
@@ -15,6 +15,7 @@ export const usersTable = pgTable("users", {
   role: userRoleEnum("role").notNull(),
   status: userStatusEnum("status").notNull().default("Active"),
   avatarUrl: text("avatar_url"),
+  mustChangePassword: boolean("must_change_password").notNull().default(false),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   lastLogin: timestamp("last_login", { withTimezone: true }),

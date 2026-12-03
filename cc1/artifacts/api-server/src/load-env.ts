@@ -40,6 +40,8 @@ function loadEnvFile(filePath: string) {
   }
 }
 
-for (const envFile of envFiles) {
-  loadEnvFile(envFile);
+if (process.env.SMART_CP_PROTECTED_CONFIG !== "true") {
+  for (const envFile of envFiles) {
+    loadEnvFile(envFile);
+  }
 }

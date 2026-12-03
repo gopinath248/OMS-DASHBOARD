@@ -6,12 +6,18 @@ import {
   canTransitionWorkItem,
   formatWorkItemId,
   isValidWorkItemStatus,
+  nextAvailableTaskSequence,
+  nextAvailableWorkItemSequence,
   normalizeWorkItemType,
+  taskIdForSequence,
   type WorkItemType,
+  workItemIdForSequence,
+  workItemYearMonth,
   WORK_ITEM_STATUSES,
 } from "../lib/work-items";
 
 const router: IRouter = Router();
+const TASK_ID_LOCK_NAMESPACE = 0x434347;
 
 type DbRow = Record<string, unknown>;
 type Queryable = {
@@ -53,7 +59,7 @@ function mapTask(row: DbRow) {
   const workItemType = normalizeWorkItemType(row.work_item_type) ?? "TASK";
   return {
     id: String(row.id),
-    itemId: formatWorkItemId(row.id, workItemType, row.created_at),
+    itemId: formatWorkItemId(row.id, workItemType, row.created_at, row.work_item_id),
     workItemType,
     title: asString(row.title),
     description: asString(row.description),
@@ -89,7 +95,7 @@ async function canAccessProject(db: Queryable, projectId: number, userId: string
 }
 
 function isAdminLikeRole(role: string) {
-  return ["ADMIN", "HR", "MANAGER"].includes(role.toUpperCase());
+  return ["SUPER_ADMIN", "ADMIN", "HR", "MANAGER"].includes(role.toUpperCase());
 }
 
 function hasAdminOnlyPatchFields(body: Record<string, unknown>) {
@@ -172,7 +178,7 @@ async function findAssignableUser(db: Queryable, value: unknown, actorRole: stri
 
 async function loadTask(db: Queryable, taskId: number) {
   const result = await db.query<DbRow>(`
-    SELECT t.id, t.xmin::text AS row_version, t.project_id, t.sprint_id, t.title, t.description, t.status, t.priority,
+    SELECT t.id, t.work_item_id, t.xmin::text AS row_version, t.project_id, t.sprint_id, t.title, t.description, t.status, t.priority,
            t.work_item_type, t.severity, t.steps_to_reproduce, t.expected_result, t.actual_result,
            t.start_date, t.due_at, t.assigned_to, t.created_by, t.created_at, t.updated_at,
            u.full_name AS assigned_name, p.name AS project_name, creator.full_name AS created_by_name
@@ -215,7 +221,7 @@ router.get("/tasks", requireAuth, async (req, res): Promise<void> => {
     }
 
     const result = await pool.query<DbRow>(`
-      SELECT t.id, t.xmin::text AS row_version, t.project_id, t.sprint_id, t.title, t.description, t.status, t.priority,
+      SELECT t.id, t.work_item_id, t.xmin::text AS row_version, t.project_id, t.sprint_id, t.title, t.description, t.status, t.priority,
              t.work_item_type, t.severity, t.steps_to_reproduce, t.expected_result, t.actual_result,
              t.start_date, t.due_at, t.assigned_to, t.created_by, t.created_at, t.updated_at,
              u.full_name AS assigned_name, p.name AS project_name, creator.full_name AS created_by_name
@@ -235,7 +241,7 @@ router.get("/tasks", requireAuth, async (req, res): Promise<void> => {
 
 router.get("/tasks/:id", requireAuth, async (req, res): Promise<void> => {
   const id = Number(req.params.id);
-  if (!Number.isInteger(id) || id <= 0) {
+  if (!Number.isInteger(id) || id === 0) {
     res.status(400).json({ error: "A valid task id is required." });
     return;
   }
@@ -289,7 +295,7 @@ async function insertNotification(db: Queryable, userId: string, task: DbRow, as
   `, [
     userId,
     "New Task Assigned",
-    `Task ID ${String(task.id)}. ${assignedBy} assigned: ${asString(task.title)}. Assigned by: ${assignedBy}.${projectName ? ` Project: ${projectName}.` : ""}`,
+    `Task ID ${mapTask(task).itemId}. ${assignedBy} assigned: ${asString(task.title)}. Assigned by: ${assignedBy}.${projectName ? ` Project: ${projectName}.` : ""}`,
   ]);
 
   return result.rows[0] ?? null;
@@ -310,7 +316,7 @@ async function insertProjectMoveNotification(
   `, [
     userId,
     "Task Project Moved",
-    `Task ID ${String(task.id)}. ${movedBy} moved task: ${asString(task.title)}. Project moved: ${fromProject || "Unassigned"} -> ${toProject || "Unassigned"}.`,
+    `Task ID ${mapTask(task).itemId}. ${movedBy} moved task: ${asString(task.title)}. Project moved: ${fromProject || "Unassigned"} -> ${toProject || "Unassigned"}.`,
   ]);
 
   return result.rows[0] ?? null;
@@ -406,6 +412,45 @@ router.post("/tasks", requireAuth, async (req, res): Promise<void> => {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    let taskId: number | null = null;
+    let workItemId: string | null = null;
+    let taskCreatedAt: Date | null = null;
+
+    if (workItemType === "TASK" || workItemType === "TICKET") {
+      const timestampResult = await client.query<{ created_at: Date }>("SELECT NOW() AS created_at");
+      taskCreatedAt = timestampResult.rows[0]?.created_at;
+      if (!(taskCreatedAt instanceof Date) || Number.isNaN(taskCreatedAt.getTime())) {
+        throw new Error("Unable to determine the task creation month.");
+      }
+
+      const yearMonth = workItemYearMonth(taskCreatedAt);
+      await client.query("SELECT pg_advisory_xact_lock($1, $2)", [TASK_ID_LOCK_NAMESPACE, yearMonth]);
+
+      const monthStart = new Date(Date.UTC(taskCreatedAt.getUTCFullYear(), taskCreatedAt.getUTCMonth(), 1));
+      const nextMonthStart = new Date(Date.UTC(taskCreatedAt.getUTCFullYear(), taskCreatedAt.getUTCMonth() + 1, 1));
+      const existing = await client.query<{ id: number; work_item_id: string | null }>(`
+        SELECT id, work_item_id
+        FROM tasks
+        WHERE (work_item_type = $1 OR ($1 = 'TASK' AND id < 0))
+          AND created_at >= $2
+          AND created_at < $3
+      `, [workItemType, monthStart, nextMonthStart]);
+      const sequence = workItemType === "TASK"
+        ? nextAvailableTaskSequence(existing.rows.map(row => row.id), yearMonth)
+        : nextAvailableWorkItemSequence(
+          existing.rows.map(row => row.work_item_id ?? row.id),
+          yearMonth,
+          workItemType,
+        );
+      if (sequence === null) {
+        throw new Error("All task IDs for the current month have been allocated.");
+      }
+      if (workItemType === "TASK") {
+        taskId = taskIdForSequence(yearMonth, sequence);
+      } else {
+        workItemId = workItemIdForSequence(yearMonth, sequence, workItemType);
+      }
+    }
 
     const relationship = await resolveTaskProjectSprint(client, projectId, sprintId);
     if (relationship.error) {
@@ -437,15 +482,26 @@ router.post("/tasks", requireAuth, async (req, res): Promise<void> => {
       return;
     }
 
+    if (taskId !== null) {
+      // Preserve the legacy serial sequence consumed by task inserts.
+      await client.query("SELECT nextval(pg_get_serial_sequence('tasks', 'id'))");
+    }
+
     const created = await client.query<DbRow>(`
       INSERT INTO tasks (
-        project_id, sprint_id, title, description, status, priority, work_item_type,
+        id, work_item_id, project_id, sprint_id, title, description, status, priority, work_item_type,
         severity, steps_to_reproduce, expected_result, actual_result, start_date,
-        assigned_to, created_by, updated_by, due_at
+        assigned_to, created_by, updated_by, due_at, created_at
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14, $15)
+      VALUES (
+        COALESCE($1::integer, nextval(pg_get_serial_sequence('tasks', 'id'))::integer),
+        $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $16, $17,
+        COALESCE($18::timestamptz, NOW())
+      )
       RETURNING id
     `, [
+      taskId,
+      workItemId,
       projectId,
       sprintId,
       title,
@@ -461,6 +517,7 @@ router.post("/tasks", requireAuth, async (req, res): Promise<void> => {
       asString(assignee.user_id),
       req.authUser!.userId,
       dueAt,
+      taskCreatedAt,
     ]);
 
     const taskRow = await loadTask(client, Number(created.rows[0]?.id));
@@ -496,7 +553,7 @@ router.patch("/tasks/:id", requireAuth, async (req, res): Promise<void> => {
   const actorRole = req.authUser!.role;
   const requestBody = (req.body ?? {}) as Record<string, unknown>;
   const id = Number(req.params.id);
-  if (!Number.isInteger(id) || id <= 0) {
+  if (!Number.isInteger(id) || id === 0) {
     res.status(400).json({ error: "A valid task id is required." });
     return;
   }
@@ -745,7 +802,7 @@ router.patch("/tasks/:id", requireAuth, async (req, res): Promise<void> => {
 
 router.delete("/tasks/:id", requireAuth, requireRole(["ADMIN"]), async (req, res): Promise<void> => {
   const id = Number(req.params.id);
-  if (!Number.isInteger(id) || id <= 0) {
+  if (!Number.isInteger(id) || id === 0) {
     res.status(400).json({ error: "A valid task id is required." });
     return;
   }

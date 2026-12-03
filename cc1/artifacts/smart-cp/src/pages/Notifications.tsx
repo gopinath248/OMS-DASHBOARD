@@ -38,7 +38,7 @@ function isBoardMoveNotification(notif: Notification): notif is BoardMoveNotific
 function getTaskNotificationId(notif: Notification) {
   if (isBoardMoveNotification(notif)) return "";
   if (notif.taskId) return notif.taskId;
-  return notif.message.match(/\bTask ID\s+(\d+)\b/i)?.[1] ?? "";
+  return notif.message.match(/\bTask ID\s+([A-Z0-9-]+)\b/i)?.[1] ?? "";
 }
 
 function NotificationItem({ notif, onRead, onDelete, onStatusUpdate, onOpenMoveDetails, onOpenTask }: {

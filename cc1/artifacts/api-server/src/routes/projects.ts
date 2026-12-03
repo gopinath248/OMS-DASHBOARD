@@ -12,7 +12,9 @@ const router: IRouter = Router();
 const workspaceRoot = process.cwd().endsWith(path.join("artifacts", "api-server"))
   ? path.resolve(process.cwd(), "../..")
   : process.cwd();
-const attachmentUploadsDir = path.resolve(workspaceRoot, "artifacts/api-server/uploads/project-attachments");
+const attachmentUploadsDir = process.env.SMART_CP_DATA_DIR
+  ? path.resolve(process.env.SMART_CP_DATA_DIR, "uploads/project-attachments")
+  : path.resolve(workspaceRoot, "artifacts/api-server/uploads/project-attachments");
 const attachmentUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024 },
@@ -72,7 +74,7 @@ async function findEmployeeUserId(employeeIdentifier: string): Promise<{ userId:
     SELECT user_id, full_name, role
     FROM users
     WHERE (user_id = $1 OR UPPER(user_id) = UPPER($1))
-      AND role IN ('EMPLOYEE', 'ADMIN', 'HR', 'MANAGER')
+      AND role IN ('EMPLOYEE', 'ADMIN', 'SUPER_ADMIN', 'HR', 'MANAGER')
     LIMIT 1
   `, [trimmed]);
 
@@ -141,7 +143,7 @@ async function getProjectById(projectId: number) {
 }
 
 async function canAccessProject(projectId: number, userId: string, role: string) {
-  if (["ADMIN", "HR", "MANAGER"].includes(role)) return true;
+  if (["SUPER_ADMIN", "ADMIN", "HR", "MANAGER"].includes(role)) return true;
   const result = await pool.query<{ count: number }>(
     "SELECT count(*)::int AS count FROM project_members WHERE project_id = $1 AND user_id = $2",
     [projectId, userId],
@@ -202,7 +204,7 @@ router.get("/projects/:id/sprints", requireAuth, async (req, res): Promise<void>
     const result = await pool.query<DbRow>(`
       SELECT s.id, s.name, s.status, s.start_date, s.end_date, s.sprint_slot, s.conflict_flag,
              COALESCE(
-               jsonb_agg(to_jsonb(t) || jsonb_build_object('assigned_name', u.full_name))
+               jsonb_agg(to_jsonb(t) || jsonb_build_object('assigned_name', u.full_name, 'assigned_role', u.role))
                  FILTER (WHERE t.id IS NOT NULL),
                '[]'::jsonb
              ) AS tasks
@@ -292,7 +294,7 @@ async function emitToAllProjectMembers(projectId: number, eventName: string, pay
 
 router.post("/projects/:id/members", requireAuth, async (req, res): Promise<void> => {
   const projectId = asNumber(req.params.id);
-  if (!projectId || !["ADMIN", "HR", "MANAGER"].includes(req.authUser!.role)) {
+  if (!projectId || !["SUPER_ADMIN", "ADMIN", "HR", "MANAGER"].includes(req.authUser!.role)) {
     res.status(403).json({ error: "Only authorized users can manage board members." });
     return;
   }

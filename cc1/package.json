@@ -6,7 +6,6 @@
     "preinstall": "node -e \"const fs = require('fs'); for (const file of ['package-lock.json', 'yarn.lock']) { if (fs.existsSync(file)) fs.rmSync(file); } const userAgent = process.env.npm_config_user_agent || ''; if (!userAgent.startsWith('pnpm/')) { console.error('Use pnpm instead'); process.exit(1); }\"",
     "build": "corepack pnpm run typecheck && corepack pnpm -r --if-present run build",
     "db:init": "corepack pnpm --filter @workspace/scripts run db:init",
-    "db:seed-admin": "corepack pnpm --filter @workspace/scripts run seed:planway-users",
     "db:setup": "corepack pnpm --filter @workspace/scripts run setup:smart-cp",
     "dev:backend": "corepack pnpm --filter @workspace/api-server run dev",
     "dev:frontend": "corepack pnpm --filter @workspace/smart-cp run dev",

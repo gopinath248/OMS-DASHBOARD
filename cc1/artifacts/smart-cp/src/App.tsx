@@ -16,6 +16,7 @@ import { clearAppData, replaceAppData } from "@/data/mockData";
 import { recordChatPresence } from "@/lib/chatPresence";
 import Login from "@/pages/Login";
 import AdminDashboard from "@/pages/AdminDashboard";
+import SuperAdminDashboard from "@/pages/SuperAdminDashboard";
 import StudentManagement from "@/pages/StudentManagement";
 import StudentProfile from "@/pages/StudentProfile";
 import StaffManagement from "@/pages/StaffManagement";
@@ -38,16 +39,19 @@ import SalaryManagement from "@/pages/SalaryManagement";
 import Commands from "@/pages/Commands";
 import CredentialManagement from "@/pages/CredentialManagement";
 import ShiftManagement from "@/pages/ShiftManagement";
+import AdminManagement from "@/pages/AdminManagement";
 
 const queryClient = new QueryClient();
-const ADMIN_ONLY: AuthRole[] = ["ADMIN"];
+const ADMIN_ONLY: AuthRole[] = ["SUPER_ADMIN", "ADMIN"];
+const ADMIN_ROLE_ONLY: AuthRole[] = ["ADMIN"];
+const SUPER_ADMIN_ONLY: AuthRole[] = ["SUPER_ADMIN"];
 const EMPLOYEE_ONLY: AuthRole[] = ["EMPLOYEE"];
 const INTERN_ONLY: AuthRole[] = ["INTERN"];
 const HR_ONLY: AuthRole[] = ["HR"];
 const MANAGER_ONLY: AuthRole[] = ["MANAGER"];
-const ADMIN_HR_MANAGER: AuthRole[] = ["ADMIN", "HR", "MANAGER"];
-const ADMIN_EMPLOYEE_HR_MANAGER: AuthRole[] = ["ADMIN", "EMPLOYEE", "HR", "MANAGER"];
-const ALL_ROLES: AuthRole[] = ["ADMIN", "EMPLOYEE", "INTERN", "HR", "MANAGER"];
+const ADMIN_HR_MANAGER: AuthRole[] = ["SUPER_ADMIN", "ADMIN", "HR", "MANAGER"];
+const ADMIN_EMPLOYEE_HR_MANAGER: AuthRole[] = ["SUPER_ADMIN", "ADMIN", "EMPLOYEE", "HR", "MANAGER"];
+const ALL_ROLES: AuthRole[] = ["SUPER_ADMIN", "ADMIN", "EMPLOYEE", "INTERN", "HR", "MANAGER"];
 
 interface AppDataState {
   ready: boolean;
@@ -120,8 +124,10 @@ function Router({ appDataState, chatUnreadCount }: { appDataState: AppDataState;
       <Route path="/" component={Login} />
       <Route path="/login" component={Login} />
 
-      <Route path="/admin/dashboard">{guarded(ADMIN_ONLY, <AdminDashboard />)}</Route>
-      <Route path="/admin">{guarded(ADMIN_ONLY, <AdminDashboard />)}</Route>
+      <Route path="/admin/dashboard">{guarded(ADMIN_ROLE_ONLY, <AdminDashboard />)}</Route>
+      <Route path="/admin">{guarded(ADMIN_ROLE_ONLY, <AdminDashboard />)}</Route>
+      <Route path="/superadmin/dashboard">{guarded(SUPER_ADMIN_ONLY, <SuperAdminDashboard />)}</Route>
+      <Route path="/admin-management">{guarded(SUPER_ADMIN_ONLY, <AdminManagement />)}</Route>
       <Route path="/employee/dashboard">{guarded(EMPLOYEE_ONLY, <StaffDashboard />)}</Route>
       <Route path="/hr/dashboard">{guarded(HR_ONLY, <StaffDashboard />)}</Route>
       <Route path="/manager/dashboard">{guarded(MANAGER_ONLY, <StaffDashboard />)}</Route>

@@ -23,7 +23,7 @@ import { motion } from "framer-motion";
 type Student = typeof initialStudents[0];
 type Staff = typeof initialStaff[0];
 type StudentStatus = "Active" | "Completed" | "Pending";
-type CreatedCredential = { userId: string; temporaryPassword: string; name: string };
+type CreatedCredential = { userId: string; name: string };
 
 const ROLES = ["INTERN"];
 const STATUSES: StudentStatus[] = ["Active", "Pending", "Completed"];
@@ -238,18 +238,17 @@ export default function StudentManagement() {
       });
       const payload = await response.json().catch(() => null) as {
         intern?: Student & { userId?: string };
-        temporaryPassword?: string;
         error?: string;
       } | null;
 
-      if (!response.ok || !payload?.intern || !payload.temporaryPassword) {
+      if (!response.ok || !payload?.intern) {
         throw new Error(payload?.error ?? "Unable to create intern.");
       }
 
       await loadInterns();
       setCreatedCredential({
         userId: payload.intern.userId ?? getUserId(payload.intern.name, payload.intern.id),
-        temporaryPassword: payload.temporaryPassword,
+
         name: payload.intern.name,
       });
       setShowAdd(false);
@@ -876,11 +875,11 @@ export default function StudentManagement() {
           {createdCredential && (
             <div className="space-y-3 text-sm">
               <p className="text-muted-foreground">
-                {createdCredential.name} was created successfully. Share this temporary password once and ask the intern to change it after login.
+                {createdCredential.name} was created successfully. The password is not displayed again; communicate the password you entered through a secure channel and ask the intern to change it after login.
               </p>
               <div className="rounded-lg border bg-muted/30 p-3 space-y-2">
                 <div><span className="text-muted-foreground">User ID:</span> <span className="font-mono font-semibold">{createdCredential.userId}</span></div>
-                <div><span className="text-muted-foreground">Temporary Password:</span> <span className="font-mono font-semibold">{createdCredential.temporaryPassword}</span></div>
+                <p className="text-sm text-muted-foreground">The temporary password is not returned or stored in this session. Share the password you entered through a secure channel.</p>
               </div>
             </div>
           )}

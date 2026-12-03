@@ -17,7 +17,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Progress } from "@/components/ui/progress";
 import { motion, AnimatePresence } from "framer-motion";
 import { cn } from "@/lib/utils";
-import { getAuthSession } from "@/lib/auth";
+import { getAuthSession, hasAdminAccess } from "@/lib/auth";
 import { apiJson, APP_DATA_UPDATED_EVENT } from "@/lib/api";
 import { ticketPointsForPriority } from "@/lib/taskPoints";
 import { useToast } from "@/hooks/use-toast";
@@ -1215,7 +1215,7 @@ function BoardCollaborationPanel({
 export default function PlanWay() {
   const { toast } = useToast();
   const session = getAuthSession();
-  const isAdmin = session?.user.role === "ADMIN";
+  const isAdmin = hasAdminAccess(session?.user.role);
   const isIntern = session?.user.role === "INTERN";
   const routeParams = useParams<{ tab?: string }>();
 

@@ -1,6 +1,7 @@
 import { type Request, type Response, type NextFunction } from "express";
 import jwt from "jsonwebtoken";
-import type { UserRole } from "@workspace/db";
+import { pool, type UserRole } from "@workspace/db";
+import { roleHasAccess } from "../lib/roles";
 
 function getJwtSecret(): string {
   const secret = process.env.JWT_SECRET ?? process.env.SESSION_SECRET;
@@ -43,18 +44,34 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
 }
 
 export function requireRole(allowedRoles: UserRole[]) {
-  return (req: Request, res: Response, next: NextFunction): void => {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     if (!req.authUser) {
       res.status(401).json({ error: "Unauthorized" });
       return;
     }
 
-    if (!allowedRoles.includes(req.authUser.role)) {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
+    try {
+      const result = await pool.query<{ role: UserRole; status: string }>(
+        "SELECT role, status::text AS status FROM users WHERE user_id = $1",
+        [req.authUser.userId],
+      );
+      const user = result.rows[0];
+      if (!user || user.status.toLowerCase() !== "active") {
+        res.status(401).json({ error: "Unauthorized" });
+        return;
+      }
 
-    next();
+      req.authUser.role = user.role;
+      if (!roleHasAccess(user.role, allowedRoles)) {
+        res.status(403).json({ error: "Forbidden" });
+        return;
+      }
+
+      next();
+    } catch (error) {
+      req.log?.error({ err: error }, "Role authorization lookup failed");
+      res.status(503).json({ error: "Unable to verify authorization." });
+    }
   };
 }
 

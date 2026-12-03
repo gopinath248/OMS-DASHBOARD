@@ -15,7 +15,9 @@ const router: IRouter = Router();
 const workspaceRoot = process.cwd().endsWith(path.join("artifacts", "api-server"))
   ? path.resolve(process.cwd(), "../..")
   : process.cwd();
-const avatarUploadsDir = path.resolve(workspaceRoot, "artifacts/api-server/uploads/avatars");
+const avatarUploadsDir = process.env.SMART_CP_DATA_DIR
+  ? path.resolve(process.env.SMART_CP_DATA_DIR, "uploads/avatars")
+  : path.resolve(workspaceRoot, "artifacts/api-server/uploads/avatars");
 const avatarPublicPath = "/api/uploads/avatars";
 const avatarUpload = multer({
   storage: multer.memoryStorage(),
@@ -48,15 +50,12 @@ function hashResetToken(token: string) {
   return crypto.createHash("sha256").update(token).digest("hex");
 }
 
-function appBaseUrl(req: Request) {
-  return process.env.APP_BASE_URL || `${req.protocol}://${req.get("host")}`;
-}
-
 function normalizeUserRole(role: unknown): UserRole | null {
   if (typeof role !== "string") return null;
 
   const normalized = role.trim().toUpperCase();
   switch (normalized) {
+    case "SUPER_ADMIN":
     case "ADMIN":
     case "EMPLOYEE":
     case "INTERN":
@@ -93,6 +92,7 @@ function formatUser(user: User, role: UserRole, details: ProfileDetails = {}) {
     role,
     status: isActiveStatus(user.status) ? "Active" : "Inactive",
     avatarUrl: user.avatarUrl ?? null,
+    mustChangePassword: Boolean(user.mustChangePassword),
     phone: details.phone ?? "",
     designation: details.designation ?? role,
     createdAt: user.createdAt.toISOString(),
@@ -436,7 +436,7 @@ router.post("/auth/password", requireAuth, async (req, res): Promise<void> => {
   const passwordHash = await bcrypt.hash(newPassword, 12);
   await db
     .update(usersTable)
-    .set({ passwordHash })
+    .set({ passwordHash, mustChangePassword: false })
     .where(eq(usersTable.userId, user.userId));
 
   res.json({ ok: true });
@@ -477,12 +477,10 @@ router.post("/auth/password/forgot", async (req, res): Promise<void> => {
         VALUES ($1, $2, NOW() + ($3 || ' minutes')::interval)
       `, [user.userId, tokenHash, PASSWORD_RESET_TTL_MINUTES]);
 
-      const resetUrl = `${appBaseUrl(req).replace(/\/$/, "")}/login?resetToken=${encodeURIComponent(rawToken)}`;
       req.log?.info({
         userId: user.userId,
-        resetUrl,
-        note: "Configure SMTP_EMAIL_FROM and SMTP provider integration to deliver this link by email.",
-      }, "Password reset link generated");
+        note: "Password reset token created; configure an email provider to deliver it.",
+      }, "Password reset requested");
     }
 
     res.json({ ok: true, message: genericMessage });

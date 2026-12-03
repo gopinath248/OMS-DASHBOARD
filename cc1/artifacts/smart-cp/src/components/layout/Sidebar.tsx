@@ -6,12 +6,13 @@ import {
   ChevronLeft, ChevronRight, FolderOpen, ChevronDown,
   IndianRupee, Briefcase, Layers, Kanban, MessageSquare,
   Activity, LayoutTemplate,
+  Shield,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { motion, AnimatePresence } from "framer-motion";
-import { clearAuthSession, type NavigationRole } from "@/lib/auth";
+import { clearAuthSession, getAuthSession, type NavigationRole } from "@/lib/auth";
 
 interface SidebarProps {
   collapsed: boolean;
@@ -225,6 +226,7 @@ export function Sidebar({ collapsed, setCollapsed, role, chatUnreadCount = 0 }: 
   };
 
   const roleLabel =
+    role === "admin" && getAuthSession()?.user.role === "SUPER_ADMIN" ? "Super Admin" :
     role === "intern" ? "Intern" :
     role === "employee" ? "Resource" :
     role === "hr" ? "HR" :
@@ -232,6 +234,7 @@ export function Sidebar({ collapsed, setCollapsed, role, chatUnreadCount = 0 }: 
     "Admin";
 
   const navBadge = (href: string) => href === "/commands" ? chatUnreadCount : 0;
+  const isSuperAdmin = role === "admin" && getAuthSession()?.user.role === "SUPER_ADMIN";
 
   const handleLogout = (event: React.MouseEvent<HTMLAnchorElement>) => {
     event.preventDefault();
@@ -307,10 +310,24 @@ export function Sidebar({ collapsed, setCollapsed, role, chatUnreadCount = 0 }: 
                 collapsed={collapsed}
                 gold
               >
-                {PLANYWAY_LINKS.map(l => (
-                  <NavLink key={l.label} {...l} active={isActive(l.href)} collapsed={collapsed} badgeCount={navBadge(l.href)} />
-                ))}
+                {PLANYWAY_LINKS.map(l => {
+                  const href = l.label === "Dashboard" && isSuperAdmin ? "/superadmin/dashboard" : l.href;
+                  const label = l.label === "Dashboard" && isSuperAdmin ? "Super Admin Dashboard" : l.label;
+                  return <NavLink key={l.label} {...l} href={href} label={label} active={isActive(href)} collapsed={collapsed} badgeCount={navBadge(href)} />;
+                })}
               </AccordionGroup>
+              {isSuperAdmin && (
+                <>
+                  <div className={cn("border-t border-secondary-foreground/10 my-2", collapsed && "mx-2")} />
+                  <NavLink
+                    href="/admin-management"
+                    label="Admin Management"
+                    icon={Shield}
+                    active={isActive("/admin-management")}
+                    collapsed={collapsed}
+                  />
+                </>
+              )}
             </>
           )}
 

@@ -1,0 +1,20 @@
+{
+  "out": "D:\\corecodeGHS (1)\\corecodeGHS\\cc1\\docs\\Smart_CP_Complete_Project_Documentation.docx",
+  "sourceFiles": [
+    "PROJECT_ANALYSIS.md",
+    "API_REFERENCE.md",
+    "DATABASE_REFERENCE.md",
+    "SOURCE_INVENTORY.md"
+  ],
+  "figures": 11,
+  "tables": 20,
+  "paragraphs": 3282,
+  "preset": "compact_reference_guide",
+  "header": "editorial_cover",
+  "overrides": [
+    "TableText: 9 pt, 1.1 lines",
+    "Source: 9 pt, 1.1 lines",
+    "Code: 8.5 pt, 1.05 lines",
+    "Figure: max height 7.2 in"
+  ]
+}

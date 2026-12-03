@@ -29,6 +29,7 @@ import {
   formatRole,
   getAuthSession,
   roleToNavigationRole,
+  type AuthRole,
   type AuthSession,
   type NavigationRole,
 } from "@/lib/auth";
@@ -58,6 +59,7 @@ type SearchTarget = {
   description?: string;
   keywords: string[];
   roles: NavigationRole[];
+  authRoles?: AuthRole[];
 };
 
 const ALL_NAV_ROLES: NavigationRole[] = ["admin", "employee", "intern", "hr", "manager"];
@@ -65,7 +67,9 @@ const ADMIN_ROLES: NavigationRole[] = ["admin"];
 const ADMIN_EMPLOYEE_ROLES: NavigationRole[] = ["admin", "employee", "hr", "manager"];
 
 const PAGE_SEARCH_TARGETS: SearchTarget[] = [
-  { label: "Admin Dashboard", path: "/admin/dashboard", type: "Page", description: "Admin overview", keywords: ["dashboard", "admin", "overview", "home"], roles: ADMIN_ROLES },
+  { label: "Admin Dashboard", path: "/admin/dashboard", type: "Page", description: "Admin overview", keywords: ["dashboard", "admin", "overview", "home"], roles: ADMIN_ROLES, authRoles: ["ADMIN"] },
+  { label: "Super Admin Dashboard", path: "/superadmin/dashboard", type: "Page", description: "Super Admin overview", keywords: ["dashboard", "super admin", "overview", "home"], roles: ADMIN_ROLES, authRoles: ["SUPER_ADMIN"] },
+  { label: "Admin Management", path: "/admin-management", type: "Page", description: "Manage Admin accounts and audit activity", keywords: ["admin management", "admin accounts", "security", "audit"], roles: ADMIN_ROLES, authRoles: ["SUPER_ADMIN"] },
   { label: "Resource Dashboard", path: "/employee/dashboard", type: "Page", description: "Resource overview", keywords: ["dashboard", "employee", "employee dashboard", "staff home", "resource"], roles: ["employee"] },
   { label: "HR Dashboard", path: "/hr/dashboard", type: "Page", description: "HR overview", keywords: ["dashboard", "hr", "people"], roles: ["hr"] },
   { label: "manager Dashboard", path: "/manager/dashboard", type: "Page", description: "manager overview", keywords: ["dashboard", "manager", "team"], roles: ["manager"] },
@@ -112,7 +116,7 @@ function includesQuery(target: SearchTarget, query: string) {
     .every(part => haystack.includes(part));
 }
 
-function getSearchTargets(role: NavigationRole): SearchTarget[] {
+function getSearchTargets(role: NavigationRole, authRole: AuthRole | null): SearchTarget[] {
   const studentTargets: SearchTarget[] = students.map(student => ({
     label: student.name,
     path: `/students/${student.id}`,
@@ -244,7 +248,10 @@ function getSearchTargets(role: NavigationRole): SearchTarget[] {
     ...leaveTargets,
     ...documentTargets,
     ...notificationTargets,
-  ].filter(target => target.roles.includes(role));
+  ].filter(target =>
+    target.roles.includes(role) &&
+    (!target.authRoles || (authRole !== null && target.authRoles.includes(authRole)))
+  );
 }
 
 export function Topbar() {
@@ -291,7 +298,7 @@ export function Topbar() {
 
   const unread = notifications.filter(n => !n.read).length;
   const recent = notifications.slice(0, 5);
-  const availableSearchTargets = getSearchTargets(role);
+  const availableSearchTargets = getSearchTargets(role, session?.user.role ?? null);
   const searchResults = search.trim()
     ? availableSearchTargets
         .filter(target => includesQuery(target, search.trim().toLowerCase()))
@@ -303,7 +310,7 @@ export function Topbar() {
     markAllNotificationsRead().catch(error => console.error("Unable to persist notification read state.", error));
   };
   const notificationPath = (notification: typeof allNotifications[number]) => {
-    const taskId = notification.taskId ?? notification.message.match(/\bTask ID\s+(\d+)\b/i)?.[1];
+    const taskId = notification.taskId ?? notification.message.match(/\bTask ID\s+([A-Z0-9-]+)\b/i)?.[1];
     return taskId ? `/tasks?taskId=${encodeURIComponent(taskId)}` : "/notifications";
   };
   const openNotification = (notification: typeof allNotifications[number]) => {
